@@ -1,0 +1,11 @@
+[Unit]
+Description=Linux DVD ripper, one drive (%i)
+After=network.target
+[Service]
+ExecStart=%h/dvdrip/lx/lxwatch.sh %i
+Restart=always
+RestartSec=15
+# the MakeMKV container is not a child of this script and goes on; the script picks it up again
+KillMode=process
+[Install]
+WantedBy=default.target

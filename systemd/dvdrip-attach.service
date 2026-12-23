@@ -1,0 +1,6 @@
+[Unit]
+Description=Attach optical drives to WSL again when they dropped out
+[Service]
+Type=oneshot
+ExecStart=%h/dvdrip/lx/lxattach.sh
+TimeoutStartSec=300
