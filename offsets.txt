@@ -1,0 +1,12 @@
+# AccurateRip read offset per drive model: part of the model name|offset in samples. Your own additions go in ~/dvdrip/offsets.txt (same format, read first).
+# Look yours up at http://www.accuraterip.com/driveoffsets.htm. A wrong offset gives rips that match nothing.
+# Confirmed here with a real CD that is in AccurateRip:
+DVR-S21|6
+GH24NSC0|6
+GP65NB60|6
+BU40N|6
+560t|6
+GH60L|667
+DRU-820A|102
+# From the AccurateRip list only:
+GP60NB50|6

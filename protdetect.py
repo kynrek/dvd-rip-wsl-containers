@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """protdetect.py - what copy protection / authored filler is on a DVD ISO, from the ISO alone (opened read-only).
 
-  protdetect.py ISO [ISO ...]     analyse, print one summary line each, store in Postgres table disc_protection
-  protdetect.py --json ISO        print the full analysis as JSON, store nothing (works on partial raw images too)
-  protdetect.py --all             every library ISO (disc.iso_path) not yet analysed by this version; one copy at a time
+  protdetect.py ISO [ISO ...]     analyse, print one summary line each
+  protdetect.py --json ISO        print the full analysis as JSON (works on partial raw images too)
   protdetect.py --lba ISO LBA[-LBA] ...   which VOB / cell / title / PGC each LBA belongs to (is it in played video?)
+  protdetect.py --classify ISO LBA:COUNT,...   are these blank runs copy protection outside the video, or inside a real title? (lxcheck.sh)
 
-What it looks at (this repo only uses --classify; the other modes need a Postgres database):
+What it looks at:
   - the IFO cell map of every title set: which VOB sectors any title PGC plays, cell commands, cell times
   - every VOB sector: MPEG pack / all zero / 0xEF fill / "READ ERROR" text / other junk, as runs
   - periodic junk runs (e.g. 240 of every 256 sectors) = mastered bad-sector protection (ARccOS / RipGuard type)
@@ -15,10 +15,9 @@ What it looks at (this repo only uses --classify; the other modes need a Postgre
   - CSS scrambling still present (a raw, undecrypted image) and the region mask
 Schemes written: bad-sector protection | structure protection | ifo/bup mismatch | filler in played video | none detected.
 """
-import sys, os, json, hashlib, subprocess, time, re
+import sys, os, json, hashlib, time, re
 VERSION = 'protdetect 1.1 (2026-12-22)'
 S = 2048
-PSQL = ['docker', 'exec', '-i', 'postgres', 'psql', '-U', 'postgres', '-d', 'disc_library', '-qAt', '-v', 'ON_ERROR_STOP=1']
 be = lambda b: int.from_bytes(b, 'big')
 le = lambda b: int.from_bytes(b, 'little')
 bcd = lambda b: (b >> 4) * 10 + (b & 15)
@@ -239,7 +238,7 @@ def classify(out, rr, jr, per, st):
                   'sectors': jn(junk_in_title), 'runs': len(junk_in_title), 'ranges': ev(junk_in_title)}))
     zr = [r for r in rr if r['kind'] == 'zero' and r['in_long_title'] and not r['short_cells'] and r['n'] >= 16]
     if zr:
-        v.append(('zero sectors in played video', 'low', {'note': 'all-zero sectors inside a real title: a raw copy skipped them (damage) OR the disc is authored blank there; only a re-read of the disc (discheck) tells which',
+        v.append(('zero sectors in played video', 'low', {'note': 'all-zero sectors inside a real title: a raw copy skipped them (damage) OR the disc is authored blank there; only a re-read of the disc tells which',
                   'sectors': jn(zr), 'runs': len(zr), 'ranges': ev(zr)}))
     dc = st['decoy_pgc_count']
     if dc >= 5 or out['titles'] >= 60:
@@ -253,39 +252,15 @@ def classify(out, rr, jr, per, st):
     if not v: v.append(('none detected', 'medium', {'titles': out['titles'], 'pgcs': st['pgc_total']}))
     return [{'scheme': s, 'confidence': c, 'evidence': e} for s, c, e in v]
 
-def store(a):
-    q = lambda s: "'" + str(s).replace(chr(0), "").replace(chr(92) + "u0000", "").replace("'", "''") + "'"
-    sql = ['BEGIN;', f"DELETE FROM disc_protection WHERE iso_path = {q(a['iso'])};"]
-    info = {k: a.get(k) for k in ('volume_id', 'titles', 'title_sets', 'regions_playable', 'played_sectors', 'vob_sectors', 'sectors_by_kind', 'periodic', 'runs_total', 'packs', 'scrambled_packs', 'vts')}
-    info['structure'] = {k: a['structure'][k] for k in ('decoy_pgc_count', 'pgc_total', 'bup_diff', 'header_mismatch')}
-    for v in a['verdicts']:
-        sql.append(f"INSERT INTO disc_protection (iso_path, ifo_fp, volume_label, scheme, confidence, evidence, summary, detector_version) VALUES "
-                   f"({q(a['iso'])}, {q(a['ifo_fp'])}, {q(a['volume_id'])}, {q(v['scheme'])}, {q(v['confidence'])}, {q(json.dumps(v['evidence']))}::jsonb, {q(json.dumps(info))}::jsonb, {q(VERSION)});")
-    sql.append('COMMIT;')
-    subprocess.run(PSQL, input='\n'.join(sql).encode(), check=True, stdout=subprocess.DEVNULL)
-
 def line(a):
     return f"{os.path.basename(a['iso'])} | " + '; '.join(f"{v['scheme']} ({v['confidence']})" for v in a['verdicts']) + f" | titles {a['titles']}, decoy PGCs {a['structure']['decoy_pgc_count']}, by kind {a['sectors_by_kind']}"
 
-def run_one(p, db=True):
+def run_one(p):
     try: a = analyse(p)
     except Exception as e:
         a = {'iso': p, 'ifo_fp': '', 'volume_id': '', 'titles': 0, 'structure': {'decoy_pgc_count': 0, 'pgc_total': 0, 'bup_diff': [], 'header_mismatch': []}, 'sectors_by_kind': {},
              'verdicts': [{'scheme': 'error', 'confidence': 'n/a', 'evidence': {'error': f'{type(e).__name__}: {e}'}}]}
-    if db: store(a)
     print(time.strftime('%m-%d %H:%M:%S'), line(a), flush=True); return a
-
-def todo():
-    """library ISOs with no result from this version, or replaced (re-ripped) since they were analysed"""
-    r = subprocess.run(PSQL + ['-F', '|', '-c', f"SELECT d.iso_path, coalesce(extract(epoch FROM (SELECT max(p.detected_at) FROM disc_protection p WHERE p.iso_path = d.iso_path AND p.detector_version = '{VERSION}')), 0) FROM disc d ORDER BY d.loaded DESC"], capture_output=True, text=True, check=True)
-    out = []
-    for ln in r.stdout.split('\n'):
-        if '|' not in ln: continue
-        p, t = ln.rsplit('|', 1)
-        try:
-            if os.stat(p).st_mtime > float(t): out.append(p)
-        except (OSError, ValueError): pass
-    return out
 
 if __name__ == '__main__':
     a = sys.argv[1:]
@@ -305,7 +280,7 @@ if __name__ == '__main__':
                 cl = pg[(v, p)]['cells']; me = cl[c - 1]; t0 = sum(x['sec'] for x in cl[:c - 1])
                 print(f"    VTS {v} PGC {p} cell {c}/{len(cl)}: {me['sec']:.0f} s long, starts {int(t0)//60}:{int(t0)%60:02d} into the title, cell command {me['cmd'] or 'none'}, PGC jumps {pg[(v, p)]['jumps']}")
     elif a[0] == '--classify':
-        # discheck.sh: are these bad runs (LBA:count,...) copy protection outside the video, or inside a real title?
+        # lxcheck.sh: are these bad runs (LBA:count,...) copy protection outside the video, or inside a real title?
         A = analyse(a[1], scan=False); cells = A['_cells']; pg = A['_pgcs']; dec = A['_decoy']; prot = vid = 0; vr = []
         for x in filter(None, (a[2] if len(a) > 2 else '').split(',')):
             s0, n = map(int, x.split(':'))
@@ -313,11 +288,5 @@ if __name__ == '__main__':
             if any(s >= 3 and not cmd for s, cmd in real): vid += n; vr.append(f'{s0}+{n}')
             else: prot += n
         print(f'PROT {prot} VIDEO {vid}' + (' ' + ','.join(vr[:20]) if vr else ''))
-    elif a[0] == '--all':
-        import fcntl; lk = open('/tmp/protdetect.lock', 'w')
-        try: fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError: sys.exit('already running')
-        for p in todo(): run_one(p)
-        print(time.strftime('%m-%d %H:%M:%S'), 'done', flush=True)
     else:
-        for p in a: run_one(p, db=True)
+        for p in a: run_one(p)

@@ -1,0 +1,9 @@
+# docker build --network host -t local/cyanrip:0.9.3.1 -f Dockerfile.cyanrip .
+# cyanrip and flac from Ubuntu's own archive, and arpress (built from arpress.c), which looks for other pressings in AccurateRip.
+FROM ubuntu:26.04 AS build
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev
+COPY arpress.c /
+RUN gcc -O2 -static -o /arpress /arpress.c
+FROM ubuntu:26.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cyanrip flac ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=build /arpress /arpress
