@@ -8,5 +8,4 @@ BU40N|6
 560t|6
 GH60L|667
 DRU-820A|102
-# From the AccurateRip list only:
 GP60NB50|6

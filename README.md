@@ -55,7 +55,7 @@ Besides speed, a container per drive means that one hung drive or one crash does
 | 1 | HP GH60L, full size | yes | - | yes |
 | 1 | Sony DRU-820A, full size | yes | - | yes |
 | 4 | LG GP65NB60, slim | yes | - | yes |
-| 1 | LG GP60NB50, slim | yes | - | not finished yet |
+| 1 | LG GP60NB50, slim | yes | - | yes |
 | 1 | HP 560t, slim, slot loading | yes | - | yes |
 | 2 | LG BU40N, slim Blu-ray | yes | 1 disc, start to finish | yes |
 
