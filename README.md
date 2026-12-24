@@ -300,6 +300,7 @@ These parts pass the simulated tests in `tests/`, or are only written, and have 
 - Leave one port to Windows: `touch ~/dvdrip/noattach_5-1` (the number from `usbipd list`).
 - Pause everything: `touch ~/dvdrip/STOP`. Running rips finish first. Delete the file to go on.
 - **Give the drives back to Windows:** `touch ~/dvdrip/noattach`, wait for the rips to end, then run `setup.ps1 -Undo`.
+- The containers run as your own user, not as root and not in privileged mode, and get only the device files of their own drive (`/dev/srX`, and `/dev/sgY` for MakeMKV) and the group that owns them (`cdrom`, 24, on Ubuntu).
 - MakeMKV's container has network access, because MakeMKV downloads its own data files. `MKVNET=none` turns that off.
 - Some copy-protected DVDs open but fail with `Backup failed` when copying starts. We have no solution for those.
 

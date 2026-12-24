@@ -26,7 +26,7 @@ speed(){ # SR : drives come up at 4x; ask for full speed, only before MakeMKV st
   if [ -e $S/$n.slow ]; then timeout 20 eject -x 2 /dev/$1 >/dev/null 2>&1; else timeout 20 eject -x 0 /dev/$1 >/dev/null 2>&1; fi; }
 hold(){ [ "$held" = "$1" ] || { held=$1; log "HOLD $lab: $2"; R alert "lxhold_$1" "Rips are waiting, not the discs' fault: $2. The discs stay in their drives and start by themselves."; }; hb hold "$lab"; sleep 30; }
 
-rmout(){ # RIP : delete a Blu-ray folder in out/ (its files belong to root, written by the container)
+rmout(){ # RIP : delete a Blu-ray folder in out/ (files from an older version belong to root)
   [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] && [ -d "$B/out/$1" ] || return 0; rm -rf "$B/out/$1" 2>/dev/null; [ -e "$B/out/$1" ] || return 0
   docker run --rm --pull never --network none -v $B/out:/out --entrypoint /bin/rm ${MKVIMG:-jlesage/makemkv:v26.12.3} -rf "/out/$1" >/dev/null 2>&1; [ ! -e "$B/out/$1" ] || log "could not delete $B/out/$1"; }
 
