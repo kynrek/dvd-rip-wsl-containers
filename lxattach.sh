@@ -1,5 +1,5 @@
 #!/bin/bash
-# lxattach.sh : (every 10 s, dvdrip-attach.timer) a drive that is plugged in and shared by usbipd, normally or by force, but not attached to WSL is attached.
+# lxattach.sh : (every 3 s, dvdrip-attach.timer) a drive that is plugged in and shared by usbipd, normally or by force, but not attached to WSL is attached.
 # Needs no admin rights: the drives are already bound. Only storage devices are taken. A device that shows a disk and no optical drive (a disk dock in an old
 # drive's port) is let go again and written to the file "not-optical": it is not attached while it is listed there and still shared.
 # A MakeMKV running in Windows holds every drive open and blocks attaching, so nothing is attached while MakeMKV is open in Windows.
@@ -35,7 +35,9 @@ kind(){      # what the device on Windows bus $1 is in Linux: optical | other | 
   local loc dev; loc=$(cat $V* 2>/dev/null | awk -v h="$(printf '%04x%04x' ${1%-*} ${1#*-})" '$5""==h""{print $7; exit}'); [ -n "$loc" ] || { echo none; return; }
   dev=$(ls -d $D/$loc/$loc:*/host*/target*/*/block/* 2>/dev/null); if grep -q '/sr[0-9]*$' <<<"$dev"; then echo optical; elif [ -n "$dev" ]; then echo other; else echo none; fi; }
 
-new=""; for bus in $take; do o=$(timeout 40 "$U" attach --wsl --busid $bus </dev/null 2>&1 | tr -d '\r' | tail -1); say "attached $bus: ${o:0:120}"; new="$new $bus"; done
+# all at the same time, one process per drive, at most 16. Two that pick the same free port in Linux: one fails and tries again a moment later
+att(){ local o i; for i in 1 2 3; do o=$(timeout 40 "$U" attach --wsl --busid $1 </dev/null 2>&1) && { say "attached $1"; return; }; say "attach $1 failed (try $i): $(tr -d '\r' <<<"$o" | tail -1 | cut -c1-120)"; sleep 0.$((RANDOM%9+1)); done; }
+new=""; for bus in $take; do while [ $(jobs -rp | wc -l) -ge ${MAXATT:-16} ]; do wait -n; done; att $bus & new="$new $bus"; done; wait
 for i in $(seq ${TRIES:-15}); do left=""      # a drive needs a few seconds to show up
   for bus in $new; do case $(kind $bus) in optical) ;; none) left="$left $bus";;
     other) sleep ${SETTLE:-2}; [ "$(kind $bus)" = other ] || { left="$left $bus"; continue; }

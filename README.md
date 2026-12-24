@@ -16,7 +16,8 @@ Only rip discs you own, and check what the law allows where you live.
 - **What the disc says about itself is saved** in `disc-info.json`: tracks, sessions, CD-Text, codes, gaps.
 - **Faster audio CDs:** a disc that AccurateRip knows is first read at full speed. MusicBrainz is asked once, and the disc never waits for it.
 - **Drives are recognised by their own ID**, not by their USB port. You can move them, and Windows can renumber its ports.
-- **A drive that comes back is attached within seconds.** It was a minute. Drives shared by force with usbipd count too.
+- **A drive that comes back is attached within seconds**, and all drives at the same time. After a full restart, 16 idle drives were all in Linux after 16
+  seconds; one after another it took over a minute. Drives shared by force with usbipd count too.
 - **Optional Windows tray app** that keeps Windows out of the drives, in [tray/](tray/README.md).
 
 Updating: see [Update](#update). What has not been tried on real discs yet: see [Not tested](#not-tested).
@@ -252,6 +253,9 @@ These parts pass the simulated tests in `tests/`, or are only written, and have 
 restart left 8 of our 16 drives stuck. Windows then shows a "VBoxUSB" device on the drive's port, and `usbipd list` does not show the drive. Restarting only
 that device freed 7 of the 8, and a second full restart freed the last one. After that restart the service did not start by itself: check it with
 `Get-Service usbipd` and start it again if needed. The [tray app](tray/README.md) is made to do these repairs for you.
+A later full restart, with the drives idle, left none stuck.
+
+It also disconnects every other USB device that WSL has through usbipd, for example a disk. Unmount that first.
 
 By hand, as administrator, find the `VID_80EE&PID_CAFE` device of the stuck
 drive with the first command. Drives that work in Linux have such a device too, so compare its last part with what `usbipd state` lists:

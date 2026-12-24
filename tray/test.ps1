@@ -79,12 +79,12 @@ Test 'drive idle in Windows: its own device' (Step (Dev '1-1' 'A') @(Node '1-1' 
 $script:kind = 'other'; Test 'now a disk on that adapter: refused' (Step (Dev '1-1' 'A') @(Node '1-1' "${I}A" $p1 'USBSTOR') $port) 'refuse (not an optical drive now)'
 
 # the whole run with a stand-in for usbipd, pnputil and the device list
-$save = ${function:Get-Usb}, ${function:Get-Nodes}, ${function:Invoke-Usbipd}, ${function:Invoke-Pnp}, ${function:Wait-Listed}, ${function:Get-Kind}, ${function:Get-Record}
+$save = ${function:Get-Usb}, ${function:Get-Nodes}, ${function:Invoke-Usbipd}, ${function:Invoke-Many}, ${function:Get-Kind}, ${function:Get-Record}
 function Get-Usb { , @($script:world) }; function Get-Nodes { $script:nodes }; function Get-Kind { 'optical' }; function Start-Sleep {}
 function Get-Record($i) { if ($i -match 'DISK') { 'other' } else { 'optical' } }
 function Invoke-Usbipd($a) { $script:did += "usbipd $($a -join ' ')"; if ($a[0] -eq 'detach') { $script:world = @($lost, $other) }; $true }
 function Invoke-Pnp($a) { $script:did += "pnp $($a -join ' ')"; if ($a[0] -eq '/restart-device' -and $script:heals) { $script:world = @((Dev '1-1' 'A' -Shared), $other) } }
-function Wait-Listed($id, $s) { @($script:world | Where-Object { $_.BusId -and $_.InstanceId -eq $id })[0] }
+function Invoke-Many($exe, $lists) { foreach ($a in $lists) { if ($exe -like "*usbipd*") { [void](Invoke-Usbipd $a) } else { Invoke-Pnp $a }; 0 } }
 Update-Ports @((Dev '1-1' 'A' -Linux), $other) @((Node '1-1' "${cafe}A" $p1), $nB) @{ "${I}A" = 1 }; Test 'port remembered, only for known drives' ((Get-Content "$tmp\ports.txt") -join ';') "${I}A|1-1|$p1"
 function Run($heals, $text) { $script:heals = $heals; $script:did = @(); $script:world = @((Dev '1-1' 'A' -Linux), $other); $script:nodes = @((Node '1-1' "${cafe}A" $p1), $nB); $script:restarts = @{}
   [IO.File]::WriteAllText("$tmp\restart-drive.txt", $text); [void](Invoke-DriveRestarts); "$(@($script:restarts.Values | ForEach-Object result)) | $($script:did -join '; ')" }
@@ -94,13 +94,27 @@ Test 'run: stays stuck' (Run $false "OTL1 restart-drive $now ${I}A`n") "missing 
 $j = Get-Content "$tmp\status.json" -Raw | ConvertFrom-Json; Test 'status says missing and stuck' "$($j.restarts[0].result) $($j.stuck[0].id)" "missing ${I}A"
 Test 'run: a disk is never restarted' (Run $true "OTL1 restart-drive $now ${I}DISK`n") ' | '
 Test 'run: garbage' (Run $true 'garbage') ' | '
-function Fix($world, $at) { $script:heals = $true; $script:did = @(); $script:world = $world; $script:nodes = @((Node '1-1' "${cafe}A" $p1), $nB); $script:restarts = @{}; $script:repairAt = $at; Repair-Stuck; "$(@($script:restarts.Values | ForEach-Object result)) | $($script:did -join '; ')" }
-Test 'after a full restart: stuck drive repaired by itself' (Fix @($lost, $other) ([DateTime]::UtcNow.AddSeconds(-1))) "back | pnp /restart-device ${cafe}A; pnp /scan-devices; usbipd bind --force --busid 1-1"
-Test 'after a full restart: drives in Linux are left alone' (Fix @((Dev '1-1' 'A' -Linux), $other) ([DateTime]::UtcNow.AddSeconds(-1))) ' | '
-Test 'repair waits for its time' (Fix @($lost, $other) ([DateTime]::UtcNow.AddSeconds(20))) ' | '
-Test 'no repair without a full restart' (Fix @($lost, $other) $null) ' | '
+function Fix($world, $tries, $age) { $script:heals = $true; $script:did = @(); $script:world = $world; $script:nodes = @((Node '1-1' "${cafe}A" $p1), $nB); $script:restarts = @{}; $script:hang = @{}; Invoke-Scan; $script:did = @()
+  [void](Repair-Stuck); if ($null -ne $tries -and $script:hang["${I}A"]) { $script:hang["${I}A"] = @{ Tries = $tries; Next = [DateTime]::UtcNow.AddSeconds(-$age) } }; [void](Repair-Stuck); "$(@($script:restarts.Values | ForEach-Object result)) | $($script:did -join '; ')" }
+Test 'self repair: drive that hangs is repaired without being asked' (Fix @($lost, $other) 0 1) "back | pnp /restart-device ${cafe}A; pnp /scan-devices; usbipd bind --force --busid 1-1"
+Test 'self repair: drives in Linux are left alone' (Fix @((Dev '1-1' 'A' -Linux), $other) 0 1) ' | '
+Test 'self repair: not in the first 8 seconds' (Fix @($lost, $other)) ' | '
+Test 'self repair: not more than three times' (Fix @($lost, $other) 3 1) ' | '
+# three drives hang at once: one round for all of them
+$l3 = 'A', 'C', 'D' | ForEach-Object { Dev $null $_ -Shared }; $script:nodes = @((Node '1-1' "${cafe}A" $p1), (Node '1-3' "${cafe}C" "${p1}3"), (Node '1-4' "${cafe}D" "${p1}4")); $script:world = $l3; $script:did = @(); $script:heals = $false; $script:restarts = @{}
+function Invoke-Many($exe, $lists) { $script:did += "$(@($lists).Count)x $(@($lists)[0][0])"; if (@($lists)[0][0] -eq '/restart-device') { $script:world = @((Dev '1-1' 'A' -Forced), (Dev '1-3' 'C' -Forced), (Dev '1-4' 'D' -Forced)) }; foreach ($a in $lists) { 0 } }
+$r3 = Restart-Drives @("${I}A", "${I}C", "${I}D"); Test 'three drives at the same time' "$(@($r3.Values) -join ' ') | $($script:did -join '; ')" 'back back back | 3x /restart-device; 1x /scan-devices'
+
+# the service does not start: tried again
+$script:svc = 'Stopped'; $script:fail = 2; function Get-Service { [pscustomobject]@{ Status = $script:svc; StartType = 'Automatic' } }; function Restart-Service { throw 'cannot start' }
+function Start-Service { if ($script:fail-- -gt 0) { throw 'cannot start' }; $script:svc = 'Running' }
+$script:restarted = [DateTime]::MinValue; [IO.File]::WriteAllText("$tmp\restart.txt", "OTL1 restart $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))`n"); Invoke-Restart; Test 'full restart fails twice, then starts' "$script:svc $script:fail" 'Running -1'
+$script:svc = 'Stopped'; $script:fail = 0; $script:nextLook = [DateTime]::MinValue; Watch-Service; Test 'service found standing still: started' $script:svc 'Running'
+Remove-Item function:Get-Service, function:Restart-Service, function:Start-Service
 Test 'request file is gone afterwards' (@(Get-ChildItem $tmp -Filter 'restart-drive*').Count) '0'
-${function:Get-Usb}, ${function:Get-Nodes}, ${function:Invoke-Usbipd}, ${function:Invoke-Pnp}, ${function:Wait-Listed}, ${function:Get-Kind}, ${function:Get-Record} = $save; Remove-Item function:Start-Sleep
+${function:Get-Usb}, ${function:Get-Nodes}, ${function:Invoke-Usbipd}, ${function:Invoke-Many}, ${function:Get-Kind}, ${function:Get-Record} = $save; Remove-Item function:Start-Sleep
+
+$c = @(Invoke-Many "$env:SystemRoot\System32\cmd.exe" @(, @("/c", "exit 0")) ); $sw = [Diagnostics.Stopwatch]::StartNew(); $c = @(Invoke-Many "$env:SystemRoot\System32\ping.exe" @(1..8 | ForEach-Object { , @("-n", "3", "127.0.0.1") })); Test "eight programs really run at the same time" "$($c.Count) $(@($c | Where-Object { $_ -ne 0 }).Count) $($sw.Elapsed.TotalSeconds -lt 6)" "8 0 True"
 
 # the real machine, read only
 $rs = Get-Usb; $rn = @(Get-Nodes); $li = @($rs | Where-Object BusId)
@@ -109,4 +123,18 @@ Test 'real: no listed drive counts as a hub' (@($li | Where-Object { $b = $_; Te
 Test 'real: every USB hub counts as one' (@($rn | Where-Object { $_.Service -eq 'USBHUB3' -and -not (Test-Hub $_ $rn) }).Count) '0'
 "     real: $($li.Count) devices, $(@($rn | Where-Object { Test-Hub $_ $rn }).Count) hubs"
 foreach ($x in Get-Stuck $rs $rn) { $q = Get-RestartStep $x.Id $rs $rn $null $true { param($i) 'optical' }; "     real: port $($x.Bus) hangs; the restart would do: $($q.Do) on bus $($q.Bus), $($q.Node -replace '\\[^\\]*$', '')" }
+# the tray app's own full restart: only when a drive still hangs after the repairs and nothing at all is in use (needs build.ps1 first)
+if (Test-Path "$PSScriptRoot\OpticalTray.exe") {
+  $asm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$PSScriptRoot\OpticalTray.exe")); $any = [Reflection.BindingFlags]'Public,NonPublic,Static,Instance'
+  function Need([string]$state, [string]$result = 'missing', [bool]$known = $true, [bool]$others = $false) {
+    $s = [Activator]::CreateInstance($asm.GetType('Snap')); $put = { param($o, $n, $v) $o.GetType().GetField($n, $any).SetValue($o, $v) }; foreach ($f in 'Service', 'UsbOk', 'LinuxOk') { & $put $s $f $true }; & $put $s 'Others' $others
+    $h = [Activator]::CreateInstance($asm.GetType('Drive')); & $put $h 'Stuck' $true; & $put $h 'Restart' $result; $w = [Activator]::CreateInstance($asm.GetType('Drive')); & $put $w 'InLinux' $true; & $put $w 'LinuxKnown' $known; & $put $w 'State' $state
+    $l = $s.GetType().GetField('Drives', $any).GetValue($s); [void]$l.Add($h); [void]$l.Add($w); $asm.GetType('Main').GetMethod('NeedsFull', $any).Invoke($null, @($s)) }
+  Test 'own full restart: a drive still hangs, the other is empty' (Need 'empty') 'True'
+  foreach ($x in 'ripping', 'checking', 'reading', 'left', 'byhand', 'hold') { Test "own full restart: not while a drive is '$x'" (Need $x) 'False' }
+  Test 'own full restart: not before the repairs have failed' (Need 'empty' '') 'False'
+  Test 'own full restart: not while a restart is going on' (Need 'empty' 'working') 'False'
+  Test 'own full restart: not when it is unknown what a drive does' (Need 'empty' 'missing' $false) 'False'
+  Test 'own full restart: not while another USB device is in Linux' (Need 'empty' 'missing' $true $true) 'False' }
+else { '     the tray app is not built: its own tests were skipped' }
 Remove-Item -Recurse -Force $tmp; "$script:bad failed"; exit $script:bad

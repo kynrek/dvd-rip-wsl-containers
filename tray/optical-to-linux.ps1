@@ -1,6 +1,6 @@
 # optical-to-linux.ps1 : keeps Windows out of USB optical drives. Runs as a scheduled task (SYSTEM, at startup), installed by install.ps1.
 # Default: a USB device whose Windows children are ONLY optical drives (USBSTOR\CDROM...) is shared by force with usbipd: Windows cannot use it any more.
-# Linux attaches it by itself (dvdrip-attach.timer, every 10 s). Everything else is left alone.
+# Linux attaches it by itself (dvdrip-attach.timer, every 3 s). Everything else is left alone.
 # A drive that is in Linux (maybe ripping) is touched only when the user asked for it in the tray app (OpticalTray.exe): give it to Windows, or restart it.
 #
 # Wish file, written by the tray app, untrusted: C:\ProgramData\OpticalToLinux\wish.txt
@@ -171,42 +171,64 @@ function Update-Ports($state, $nodes, $known) {      # remember where each optic
     if (-not $h[$i] -or $h[$i].Bus -ne $x.BusId -or $h[$i].Path -ne $path) { $h[$i] = @{ Bus = $x.BusId; Path = $path }; $new = $true } }
   if ($new -and -not $DryRun) { @($h.Keys | Sort-Object | ForEach-Object { "$_|$($h[$_].Bus)|$($h[$_].Path)" }) | Set-Content -LiteralPath $portsFile -Encoding ascii } }
 
-function Invoke-Pnp([string[]]$a) { $o = (& "$env:SystemRoot\System32\pnputil.exe" @a 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -notmatch '^Microsoft PnP' }) -join ' '; Log "  pnputil $($a[0]): exit $LASTEXITCODE. $o" }
-function Wait-Listed([string]$id, [int]$seconds) {      # usbipd's record of the drive as soon as it lists it with a bus number
-  $end = [DateTime]::UtcNow.AddSeconds($seconds); do { Start-Sleep -Milliseconds 700; $x = @(Get-Usb | ForEach-Object { $_ } | Where-Object { $_.BusId -and $_.InstanceId -eq $id })[0]; if ($x) { return $x } } while ([DateTime]::UtcNow -lt $end) }
+# The same program for several drives at the same time, one process per drive (they mostly wait for the drive), at most 16 and two per processor.
+function Invoke-Many([string]$exe, [object[]]$lists) {
+  $max = [Math]::Min(16, 2 * [Environment]::ProcessorCount); $run = New-Object Collections.ArrayList
+  foreach ($a in $lists) {
+    while (@($run | Where-Object { -not $_.P.HasExited }).Count -ge $max) { Start-Sleep -Milliseconds 50 }
+    $i = New-Object Diagnostics.ProcessStartInfo $exe, (@($a | ForEach-Object { '"' + $_ + '"' }) -join ' '); $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($i); [void]$run.Add(@{ P = $p; A = $a; O = $p.StandardOutput.ReadToEndAsync(); E = $p.StandardError.ReadToEndAsync() }) }
+  $end = [DateTime]::UtcNow.AddSeconds(30)
+  foreach ($r in $run) { $ms = [Math]::Max(1, [int]($end - [DateTime]::UtcNow).TotalMilliseconds); $ok = $r.P.WaitForExit($ms); $code = if ($ok) { $r.P.ExitCode } else { try { $r.P.Kill() } catch {}; -1 }
+    $t = if ($ok) { @("$($r.O.Result)`n$($r.E.Result)" -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^Microsoft PnP|info:' }) -join ' ' } else { 'no answer in 30 s, stopped' }
+    Log "  $([IO.Path]::GetFileNameWithoutExtension($exe)) $($r.A[0]): exit $code. $($t -replace '(USB\\[^\\\s]+)\\\S+', '$1')"; $code } }
 
-function Invoke-DriveRestart([string]$id) {      # -> back | missing | refused | inlinux. Every step goes to the log
-  $what = $id -replace '\\[^\\]*$', ''; $first = $true; $restartedNode = ''
+function Wait-All([string[]]$ids, [int]$seconds) {      # InstanceId -> usbipd's record, as soon as all of them are listed with a bus number, else what is there after the time
+  foreach ($i in 1..[Math]::Ceiling($seconds / 0.7)) { Start-Sleep -Milliseconds 700; $h = @{}
+    foreach ($x in @(Get-Usb | ForEach-Object { $_ })) { if ($x.BusId -and $ids -contains $x.InstanceId) { $h[[string]$x.InstanceId] = $x } }
+    if ($h.Count -ge $ids.Count) { break } }
+  $h }
+
+function Restart-Drives([string[]]$ids) {      # all at the same time -> InstanceId = back | missing | refused | inlinux. Every step goes to the log
+  $res = @{}; $seen = @{}; $before = @{}; $pnp = "$env:SystemRoot\System32\pnputil.exe"
   foreach ($try in 1..3) {
-    $state = Get-Usb; if ($null -eq $state) { Log '  usbipd does not answer'; return 'missing' }
-    $nodes = @(Get-Nodes); $s = Get-RestartStep $id $state $nodes (Read-Ports)[$id] $first { param($i) Get-Kind $i }
-    Log "  step ${try}: $($s.Do) bus '$($s.Bus)' device '$($s.Node -replace '\\[^\\]*$', '')' $($s.Why)"
-    switch ($s.Do) {
-      back { return 'back' }
-      refuse { return 'refused' }
-      detach { $ok = Invoke-Usbipd @('detach', '--busid', $s.Bus); Start-Sleep -Milliseconds 1500
-        $x = Wait-Listed $id 6; if (-not $ok -and $x -and $x.ClientIPAddress) { return 'inlinux' }
-        Log "  after detach: $(if ($x) { "listed on $($x.BusId)" } else { 'not listed by usbipd' })" }
-      node { # a placeholder that a restart did not free is taken out of Windows' list; the scan finds the drive on its port again
-        Invoke-Pnp @($(if ($restartedNode -eq $s.Node -and $s.Node -match '^USB\\VID_80EE&PID_CAFE\\') { '/remove-device' } else { '/restart-device' }), $s.Node); $restartedNode = $s.Node; Invoke-Pnp @('/scan-devices'); $x = Wait-Listed $id 8; Log "  after restart: $(if ($x) { "listed on $($x.BusId)" } else { 'not listed by usbipd' })" }
-      scan { Log '  nothing on its port'; Invoke-Pnp @('/scan-devices'); $x = Wait-Listed $id 8; if (-not $x) { return 'missing' } } }
-    $first = $false }
-  if (Wait-Listed $id 1) { 'back' } else { 'missing' } }
+    $todo = @($ids | Where-Object { -not $res.ContainsKey($_) }); if (-not $todo) { break }
+    $state = Get-Usb; if ($null -eq $state) { Log '  usbipd does not answer'; foreach ($id in $todo) { $res[$id] = 'missing' }; break }
+    $nodes = @(Get-Nodes); $ports = Read-Ports; $det = @(); $nod = @(); $scan = @(); $failed = @{}
+    foreach ($id in $todo) {
+      $s = Get-RestartStep $id $state $nodes $ports[$id] (-not $seen[$id]) { param($i) Get-Kind $i }; $seen[$id] = $true
+      Log "  step ${try}: $($id -replace '\\[^\\]*$', '') $($s.Do) bus '$($s.Bus)' $($s.Why)"
+      switch ($s.Do) {
+        back { $res[$id] = 'back' }
+        refuse { $res[$id] = 'refused' }
+        detach { $det += [pscustomobject]@{ Id = $id; Bus = $s.Bus } }
+        node { if (@($nod | ForEach-Object { $_.Node }) -notcontains $s.Node) { $nod += [pscustomobject]@{ Id = $id; Node = $s.Node } } }
+        scan { $scan += $id } } }
+    if ($det) { $c = @(Invoke-Many $u @($det | ForEach-Object { , @('detach', '--busid', $_.Bus) })); for ($i = 0; $i -lt $det.Count; $i++) { if ($c[$i]) { $failed[$det[$i].Id] = 1 } }; Start-Sleep -Milliseconds 1000 }
+    if ($nod) {      # a placeholder that a restart did not free is taken out of Windows' list; the scan finds the drive on its port again
+      [void]@(Invoke-Many $pnp @($nod | ForEach-Object { , @($(if ($before[$_.Id] -eq $_.Node -and $_.Node -match '^USB\\VID_80EE&PID_CAFE\\') { '/remove-device' } else { '/restart-device' }), $_.Node) }))
+      foreach ($x in $nod) { $before[$x.Id] = $x.Node } }
+    if ($nod -or $scan) { [void]@(Invoke-Many $pnp @(, @('/scan-devices'))) }
+    $wait = @($todo | Where-Object { -not $res.ContainsKey($_) }); if (-not $wait) { break }
+    $h = Wait-All $wait $(if ($nod -or $scan) { 8 } else { 4 }); Log "  listed again: $($h.Count) of $($wait.Count)"
+    foreach ($id in $failed.Keys) { if ($h[$id] -and $h[$id].ClientIPAddress) { $res[$id] = 'inlinux' } }
+    foreach ($id in $scan) { if (-not $h[$id]) { $res[$id] = 'missing' } } }
+  $left = @($ids | Where-Object { -not $res.ContainsKey($_) }); if ($left) { $h = Wait-All $left 1; foreach ($id in $left) { $res[$id] = if ($h[$id]) { 'back' } else { 'missing' } } }
+  $res }
 
+function Invoke-DriveSet([string[]]$ids) {      # restarts these drives together, keeps the tray app informed, locks them as usual
+  foreach ($id in $ids) { $script:restarts[$id] = @{ id = $id; at = [DateTime]::UtcNow; result = 'working' } }; Write-Status (Get-Wish) (Get-Usb) (Read-Known)
+  $r = try { Restart-Drives $ids } catch { Log "  failed: $_"; @{} }
+  foreach ($id in $ids) { $x = if ($r[$id]) { $r[$id] } else { 'missing' }; $script:restarts[$id] = @{ id = $id; at = [DateTime]::UtcNow; result = [string]$x }; Log "  result: $x $($id -replace '\\[^\\]*$', '')" }
+  try { Invoke-Scan } catch { Log "scan failed: $_" } }
 function Invoke-DriveRestarts {      # takes the request file away first, so that a request written meanwhile is not lost
   $f = Join-Path (Split-Path $Wish) 'restart-drive.txt'; if (-not [IO.File]::Exists($f)) { return $false }
-  $g = "$f.taken"; [IO.File]::Delete($g); [IO.File]::Move($f, $g); $text = Read-Small $g 4096; [IO.File]::Delete($g)
+  $g = "$f.taken"; [IO.File]::Delete($g); [IO.File]::Move($f, $g); $text = Read-Small $g 8192; [IO.File]::Delete($g)
   $ids = @(ConvertFrom-DriveRestart $text ([DateTime]::UtcNow)); if (-not $ids) { Log 'drive restart request ignored (not valid or too old)'; return $false }
-  $known = Read-Known
-  foreach ($id in $ids) {
-    if (-not $known.ContainsKey($id) -and (Get-Record $id) -ne 'optical') { Log "drive restart ignored, not known as optical: $($id -replace '\\[^\\]*$', '')"; continue }
-    Log "RESTART OF ONE DRIVE asked for in the tray app: $($id -replace '\\[^\\]*$', '')"
-    $script:restarts[$id] = @{ id = $id; at = [DateTime]::UtcNow; result = 'working' }; Write-Status (Get-Wish) (Get-Usb) $known
-    $r = try { Invoke-DriveRestart $id } catch { Log "  failed: $_"; 'missing' }
-    $script:restarts[$id] = @{ id = $id; at = [DateTime]::UtcNow; result = [string]$r }; Log "  result: $r"
-    try { Invoke-Scan } catch { Log "scan failed: $_" } }      # lock it as usual, before the next drive
-  $true }
-
+  $known = Read-Known; $good = @()
+  foreach ($id in $ids) { if ($known.ContainsKey($id) -or (Get-Record $id) -eq 'optical') { $good += $id } else { Log "drive restart ignored, not known as optical: $($id -replace '\\[^\\]*$', '')" } }
+  if (-not $good) { return $false }
+  Log "RESTART OF $($good.Count) DRIVE(S) asked for in the tray app"; Invoke-DriveSet $good; $true }
 $script:restarts = @{}; $script:stuck = @()
 function Write-Status($w, $state, $known) {      # read by the tray app; this folder is writable for administrators only, so no link can be planted here
   if ($DryRun) { return }
@@ -226,19 +248,26 @@ function Invoke-Restart {
   $text = Read-Small $f 200; [IO.File]::Delete($f); $now = [DateTime]::UtcNow
   if (-not (Test-Restart $text $now $script:restarted)) { Log 'restart request ignored (not valid, too old, or the last one was under a minute ago)'; return }
   $script:restarted = $now; Log 'RESTART of the USB sharing asked for in the tray app'
-  try { Restart-Service usbipd -Force -ErrorAction Stop; $script:repairAt = [DateTime]::UtcNow.AddSeconds(25); Log "USB sharing restarted: $((Get-Service usbipd).Status)" } catch { Log "restart failed: $_"      # Windows sometimes gives up on the start at once (2026-12-23); without the service no drive is in Linux
+  try { Restart-Service usbipd -Force -ErrorAction Stop; $script:hang = @{}; Log "USB sharing restarted: $((Get-Service usbipd).Status)" } catch { Log "restart failed: $_"      # Windows sometimes gives up on the start at once (2026-12-23); without the service no drive is in Linux
     foreach ($i in 1..5) { Start-Sleep 3; try { Start-Service usbipd -ErrorAction Stop } catch { Log "  start ${i}: $_" }
-      if ((Get-Service usbipd).Status -eq 'Running') { $script:repairAt = [DateTime]::UtcNow.AddSeconds(25); Log "  start ${i}: running"; break } } } }
+      if ((Get-Service usbipd).Status -eq 'Running') { $script:hang = @{}; Log "  start ${i}: running"; break } } } }
 
-# A restart of the USB sharing can leave drives hanging as placeholders (8 of 16 on 2026-12-23). They are in neither Windows nor Linux, so restarting them disturbs nothing.
+# Drives that hang as placeholders (after a restart of the USB sharing: 8 of 16 on 2026-12-23) are repaired without being asked, all together: after 8 s, then up to twice more.
+# They are in neither Windows nor Linux, so this disturbs nothing. What still hangs then needs a restart of the USB sharing: the tray app asks for that when no drive is in use.
 function Repair-Stuck {
-  if ($null -eq $script:repairAt -or [DateTime]::UtcNow -lt $script:repairAt) { return }; $script:repairAt = $null
-  Invoke-Scan; $ids = @($script:stuck | ForEach-Object { $_.id }); Log "after the restart of the USB sharing: $($ids.Count) drives hang"
-  foreach ($id in $ids) { if (@($script:stuck | ForEach-Object { $_.id }) -notcontains $id) { continue }      # came free meanwhile, maybe in Linux already: leave it alone
-    $r = try { Invoke-DriveRestart $id } catch { Log "  failed: $_"; 'missing' }
-    $script:restarts[$id] = @{ id = $id; at = [DateTime]::UtcNow; result = [string]$r }; Log "  repaired $($id -replace '\\[^\\]*$', ''): $r"; Invoke-Scan } }
+  $now = [DateTime]::UtcNow; $ids = @($script:stuck | ForEach-Object { $_.id }); foreach ($k in @($script:hang.Keys)) { if ($ids -notcontains $k) { $script:hang.Remove($k) } }
+  foreach ($id in $ids) { if (-not $script:hang[$id]) { $script:hang[$id] = @{ Next = $now.AddSeconds(8); Tries = 0 } } }
+  if (-not @($ids | Where-Object { $script:hang[$_].Tries -lt 3 -and $now -ge $script:hang[$_].Next })) { return $false }
+  Invoke-Scan; $now = [DateTime]::UtcNow      # look again: what came free meanwhile may be in Linux and working
+  $due = @($script:stuck | ForEach-Object { $_.id } | Where-Object { $script:hang[$_] -and $script:hang[$_].Tries -lt 3 -and $now -ge $script:hang[$_].Next }); if (-not $due) { return $false }
+  foreach ($id in $due) { $script:hang[$id].Tries++; $script:hang[$id].Next = $now.AddSeconds(30 * $script:hang[$id].Tries) }
+  Log "$($due.Count) drive(s) hang in the USB sharing: repairing them together"; Invoke-DriveSet $due; $true }
 
-$script:repairAt = $null; $script:restarted = [DateTime]::MinValue; $script:optical = @{}
+function Watch-Service {      # without the service no drive can be in Linux: start it when it stands still
+  if ([DateTime]::UtcNow -lt $script:nextLook) { return }; $script:nextLook = [DateTime]::UtcNow.AddSeconds(10); $v = Get-Service usbipd -ErrorAction SilentlyContinue
+  if ($v -and $v.Status -eq 'Stopped' -and $v.StartType -ne 'Disabled') { Log 'the USB sharing is not running: starting it'; try { Start-Service usbipd -ErrorAction Stop; Log '  running' } catch { Log "  $_" } } }
+
+$script:hang = @{}; $script:nextLook = [DateTime]::MinValue; $script:restarted = [DateTime]::MinValue; $script:optical = @{}
 function Invoke-Scan {
   $w = Get-Wish; $state = Get-Usb; $known = Read-Known
   if ($null -ne $state) {
@@ -257,7 +286,8 @@ $last = [DateTime]::MinValue; $stamp = $null
 while ($true) {      # at once after a USB change or a new wish, else every 20 s (heartbeat)
   $ev = Wait-Event -SourceIdentifier usb -Timeout 1; if ($ev) { Start-Sleep -Milliseconds 700; Get-Event -SourceIdentifier usb -ErrorAction SilentlyContinue | Remove-Event }
   try { Invoke-Restart } catch { Log "restart request: $_" }
-  try { Repair-Stuck } catch { Log "repair: $_" }
+  try { Watch-Service } catch { Log "service: $_" }
+  try { if (Repair-Stuck) { $last = [DateTime]::UtcNow } } catch { Log "repair: $_" }
   try { if (Invoke-DriveRestarts) { $last = [DateTime]::UtcNow } } catch { Log "drive restart request: $_" }
   $s = try { [IO.File]::GetLastWriteTimeUtc($Wish) } catch { $null }
-  if ($ev -or $s -ne $stamp -or ([DateTime]::UtcNow - $last).TotalSeconds -ge 20) { $stamp = $s; try { Invoke-Scan } catch { Log "scan failed: $_" }; $last = [DateTime]::UtcNow } }
+  if ($ev -or $s -ne $stamp -or ([DateTime]::UtcNow - $last).TotalSeconds -ge $(if ($script:stuck) { 4 } else { 20 })) { $stamp = $s; try { Invoke-Scan } catch { Log "scan failed: $_" }; $last = [DateTime]::UtcNow } }

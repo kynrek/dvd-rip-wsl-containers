@@ -26,7 +26,7 @@ class Drive {
   public string Doing { get {
     if (Restart == "working") return "Restarting...";
     if (Restart == "asked") return "Restart asked for...";
-    if (!Connected) return Restart != "" ? "Still missing: use Restart USB sharing" : Stuck ? "Hangs: press Restart" : "";
+    if (!Connected) return Restart != "" ? (Stuck ? "Still hangs: full restart follows when no drive is in use" : "Still missing: use Restart USB sharing") : Stuck ? "Hangs: being repaired" : "";
     if (Restart == "inlinux" || Restart == "refused") return "Failed: use Restart USB sharing";
     if (!InLinux) return (Restart == "back" ? "Back. " : "") + (Forced ? "Waiting for Linux to take it" : "");
     if (!LinuxKnown) return "Linux does not answer";
@@ -43,7 +43,7 @@ class Drive {
     return Connected && !InLinux ? "Not yet" : "At next reconnect"; }
 }
 
-class Snap { public List<Drive> Drives = new List<Drive>(); public bool Lockout = true, Service, UsbOk, LinuxOk; }
+class Snap { public List<Drive> Drives = new List<Drive>(); public bool Lockout = true, Service, UsbOk, LinuxOk, Others; }      // Others: another shared USB device is in Linux
 
 class Wish {
   public bool Lockout = true; public Dictionary<string, string> Drives = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -153,6 +153,7 @@ static class Source {      // everything here runs away from the window's thread
       string id; if (ids.TryGetValue(t.N, out id)) { d.Id = id; used.Add(id); }
       Fill(d, dev, w); string[] f; if (r.LinuxOk && stat.TryGetValue(t.N, out f)) { d.LinuxKnown = true; d.State = f[5]; d.Disc = f[6].Replace('_', ' ').Trim(); }
       r.Drives.Add(d); }
+    r.Others = dev.Any(x => !string.IsNullOrEmpty(Str(x, "ClientIPAddress")) && !r.Drives.Any(d => string.Equals(d.Id, Str(x, "InstanceId"), StringComparison.OrdinalIgnoreCase)));
     int extra = 0;
     foreach (var s in List(st, "drives")) { string id = Str(s, "id"); if (!Wish.GoodId(id) || used.Contains(id)) continue;      // optical, but Linux never told us which one
       var d = new Drive { Id = id }; Fill(d, dev, w); if (!d.Connected) continue; d.Look = "Optical drive not named yet " + ++extra; r.Drives.Add(d); }
@@ -173,7 +174,7 @@ static class Source {      // everything here runs away from the window's thread
   static void Fill(Drive d, List<Dictionary<string, object>> dev, Wish w) {
     if (d.Id == null) return;
     var u = dev.FirstOrDefault(x => string.Equals(Str(x, "InstanceId"), d.Id, StringComparison.OrdinalIgnoreCase)); d.Bus = Str(u, "BusId"); if (d.Bus == "") d.Bus = null;
-    d.InLinux = d.Bus != null && !string.IsNullOrEmpty(Str(u, "ClientIPAddress")); d.Forced = d.Bus != null && Yes(u, "IsForced");
+    d.InLinux = d.Bus != null && !string.IsNullOrEmpty(Str(u, "ClientIPAddress")); d.Forced = Yes(u, "IsForced");
     string v; if (w.Drives.TryGetValue(d.Id, out v)) d.Want = v; }
 }
 
@@ -209,7 +210,7 @@ class Main : Form {
     menu.Items.Add("Restart USB sharing", null, (s, e) => RestartUsb()); menu.Items.Add(new ToolStripSeparator()); menu.Items.Add("Exit", null, (s, e) => { exit = true; tray.Visible = false; Application.Exit(); });
     tray.Icon = icons[3]; tray.Text = "Optical drives: looking..."; tray.ContextMenuStrip = menu; tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) Open(); }; tray.Visible = shot == null;
     FormClosing += (s, e) => { if (!exit && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
-    timer.Interval = 1000; timer.Tick += (s, e) => { if ((DateTime.UtcNow - last).TotalSeconds >= (Visible ? 7 : 30)) Look(); };
+    timer.Interval = 1000; timer.Tick += (s, e) => { if ((DateTime.UtcNow - last).TotalSeconds >= (Visible ? 7 : hung > 0 ? 10 : 30)) Look(); };
     IntPtr h = Handle; Buttons();
     if (shot == null) { timer.Start(); Look(); }
   }
@@ -225,7 +226,14 @@ class Main : Form {
     if (Interlocked.Exchange(ref running, 1) == 1) { if (then == null) again = true; else { var t = new System.Windows.Forms.Timer { Interval = 300 }; t.Tick += (s, e) => { t.Dispose(); Look(then); }; t.Start(); } return; }
     last = DateTime.UtcNow;
     ThreadPool.QueueUserWorkItem(x => { Snap n = null; try { n = Source.Collect(); } catch { }
-      try { BeginInvoke((Action)(() => { running = 0; last = DateTime.UtcNow; if (n != null) Fill(n); if (then != null) { if (n != null) then(n); else Say("The drives could not be read. Nothing was changed."); } else if (again) { again = false; Look(); } })); } catch { running = 0; } }); }
+      try { BeginInvoke((Action)(() => { running = 0; last = DateTime.UtcNow; if (n != null) { Fill(n); Self(n); } if (then != null) { if (n != null) then(n); else Say("The drives could not be read. Nothing was changed."); } else if (again) { again = false; Look(); } })); } catch { running = 0; } }); }
+
+  // Drives that still hang after the service tried to repair them: only a restart of the whole USB sharing helps. Done without asking, but only when no drive is working or holds a disc and no other USB device is in Linux, and at most every 10 minutes
+  static readonly string[] Free = { "open", "empty", "gone", "stopped", "none" }; DateTime lastSelf = DateTime.MinValue; int hung;
+  public static bool NeedsFull(Snap n) { return n.Service && n.UsbOk && n.LinuxOk && !n.Others && n.Drives.Any(d => d.Stuck && d.Restart == "missing") && n.Drives.All(d => !d.InLinux || (d.LinuxKnown && Array.IndexOf(Free, d.State) >= 0)) && !n.Drives.Any(d => d.Restart == "working" || d.Restart == "asked"); }
+  void Self(Snap n) {
+    hung = NeedsFull(n) ? hung + 1 : 0; if (shot != null || hung < 6 || (DateTime.UtcNow - lastSelf).TotalMinutes < 10) return;
+    hung = 0; lastSelf = DateTime.UtcNow; if (Source.Restart() == null) head.Text = "Restarting the USB sharing: a drive hangs and no drive is in use"; }
 
   public void Fill(Snap n) {
     snap = n; filling = true; var ticked = new HashSet<string>(Picked().Select(Key)); int top = grid.FirstDisplayedScrollingRowIndex; int cur = grid.CurrentRow == null ? -1 : grid.CurrentRow.Index; grid.SuspendLayout(); grid.Rows.Clear();
