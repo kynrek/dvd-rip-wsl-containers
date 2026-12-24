@@ -1,11 +1,45 @@
 #!/bin/bash
-# lxattach.sh : (every minute, dvdrip-attach.timer) a drive that is plugged in and shared by usbipd but not attached to WSL (WSL or usbipd restarted,
-# drive replugged) is attached again. Needs no admin rights: the drives are already bound. A MakeMKV running in Windows holds every drive open and blocks
-# attaching, so nothing is attached while MakeMKV is open in Windows. Leave drives to Windows: touch ~/dvdrip/noattach (all) or noattach_NAME (one).
+# lxattach.sh : (every 10 s, dvdrip-attach.timer) a drive that is plugged in and shared by usbipd, normally or by force, but not attached to WSL is attached.
+# Needs no admin rights: the drives are already bound. Only storage devices are taken. A device that shows a disk and no optical drive (a disk dock in an old
+# drive's port) is let go again and written to the file "not-optical": it is not attached while it is listed there and still shared.
+# A MakeMKV running in Windows holds every drive open and blocks attaching, so nothing is attached while MakeMKV is open in Windows.
+# Leave drives to Windows: touch ~/dvdrip/noattach (all) or noattach_BUSID (one port, for example noattach_5-1), or a line "drive windows USB\VID_...&PID_...\..." in the wish file (WISH below).
 X=$(cd "$(dirname "$0")" && pwd); B=${MKVB:-$HOME/dvdrip}; U=${USBIPD:-/mnt/c/Program Files/usbipd-win/usbipd.exe}; [ -e $B/noattach ] && exit 0
-map=$($X/lxmap.sh | cut -d' ' -f1); miss=$(while IFS='|' read -r bus n desc let; do grep -qx $n <<<"$map" || [ -e $B/noattach_$n ] || echo "$bus|$n|$desc|$let"; done < $X/drives.tab); [ -z "$miss" ] && exit 0
-cd ${CDRV:-/mnt/c}; l=$(timeout 20 "$U" list </dev/null 2>/dev/null | tr -d '\r'); grep -q 'Shared' <<<"$(grep -v 'Not shared' <<<"$l")" || exit 0
+O=/mnt/c/ProgramData/OpticalToLinux; W=${WISH:-$O/wish.txt}; NO=${NOTOPT:-$([ -d $O ] && echo $O/not-optical || echo $B/st/not-optical)}; V=${VHCI:-/sys/devices/platform/vhci_hcd.0/status}; D=${USBDEV:-/sys/bus/usb/devices}
+n=$($X/lxmap.sh | wc -l); [ $n -ge $(wc -l < $X/drives.tab) ] && [ ! -s "$NO" ] && exit 0   # all there
+cd ${CDRV:-/mnt/c}; j=$(timeout 20 "$U" state </dev/null 2>/dev/null) || exit 0
+say(){ echo "$(date '+%m-%d %T') lxattach $*" >> $B/lx.log; }
+
+# "shared BUS" for every shared bus, "take BUS" for those to attach now
+l=$(python3 -I -c '
+import json, re, sys
+def text(f):
+    try: return open(f, encoding="ascii", errors="replace").read(8192)
+    except OSError: return ""
+wish = {m.group(1).lower() for m in re.finditer(r"^drive windows (USB\\[^\r\n]+?)\r?$", text(sys.argv[1]), re.M)}
+no = text(sys.argv[2]).split()
+for d in json.load(sys.stdin)["Devices"]:
+    b = d.get("BusId") or ""
+    if not re.fullmatch(r"[0-9]+-[0-9]+", b) or not d.get("PersistedGuid"): continue
+    print("shared", b)
+    if not re.search(r"storage|scsi|\buas\b|optical|\bcd|dvd|blu-?ray", d.get("Description") or "", re.I): continue      # shared for another purpose
+    if not d.get("ClientIPAddress") and b not in no and d["InstanceId"].lower() not in wish: print("take", b)
+' "$W" "$NO" <<<"$j" 2>/dev/null) || exit 0
+
+if [ -s "$NO" ]; then      # forget reports about buses that are not shared any more
+  k=$(tr -d '\r' < "$NO" | while read -r b; do grep -qx "shared $b" <<<"$l" && echo "$b"; done); if [ -n "$k" ]; then [ "$k" = "$(tr -d '\r' < "$NO")" ] || echo "$k" > "$NO"; else rm -f "$NO"; fi; fi
+take=$(awk '$1=="take"{print $2}' <<<"$l"); take=$(for b in $take; do [ -e $B/noattach_$b ] || echo $b; done); [ -n "$take" ] || exit 0
 w=$("${LINRIP:-$X/handoff.sh}" winbusy); [ "$(xargs <<<"$w")" = OK ] || exit 0
-say(){ echo "$(date '+%m-%d %T') $n [$desc] $*" >> $B/lx.log; }
-while IFS='|' read -r bus n desc let; do s=$(awk -v b=$bus '$1==b' <<<"$l"); [ -n "$s" ] || continue
-  case $s in *"Not shared"*|*Attached*) ;; *Shared*) o=$(timeout 40 "$U" attach --wsl --busid $bus </dev/null 2>&1 | tr -d '\r' | tail -1); say "attached $bus: ${o:0:120}";; esac; done <<<"$miss"
+
+kind(){      # what the device on Windows bus $1 is in Linux: optical | other | none (nothing there yet)
+  local loc dev; loc=$(cat $V* 2>/dev/null | awk -v h="$(printf '%04x%04x' ${1%-*} ${1#*-})" '$5""==h""{print $7; exit}'); [ -n "$loc" ] || { echo none; return; }
+  dev=$(ls -d $D/$loc/$loc:*/host*/target*/*/block/* 2>/dev/null); if grep -q '/sr[0-9]*$' <<<"$dev"; then echo optical; elif [ -n "$dev" ]; then echo other; else echo none; fi; }
+
+new=""; for bus in $take; do o=$(timeout 40 "$U" attach --wsl --busid $bus </dev/null 2>&1 | tr -d '\r' | tail -1); say "attached $bus: ${o:0:120}"; new="$new $bus"; done
+for i in $(seq ${TRIES:-15}); do left=""      # a drive needs a few seconds to show up
+  for bus in $new; do case $(kind $bus) in optical) ;; none) left="$left $bus";;
+    other) sleep ${SETTLE:-2}; [ "$(kind $bus)" = other ] || { left="$left $bus"; continue; }
+      echo $bus >> "$NO"; say "NOT OPTICAL $bus: detached, Windows gets it back"; timeout 20 "$U" detach --busid $bus </dev/null >/dev/null 2>&1;; esac; done
+  new=$left; [ -n "$new" ] || break; sleep ${WAIT:-1}; done
+[ -z "$new" ] || say "no drive seen yet on$new (left attached)"
+exit 0

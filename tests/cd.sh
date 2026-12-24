@@ -10,6 +10,7 @@ cat > lx/lxcd.py <<'E'
 import sys
 t=open(sys.argv[2]+'.toc').read().strip(); print(sys.argv[3]+'|'+t); sys.exit('error' in t or ':0:' not in t)
 E
+echo "print('{\"tracks\": []}')" > lx/cdinfo.py; export CDRAW=$SRC/tests/fakecdraw.sh
 printf '#!/bin/bash\ngrep "^${1:-lx}" %s/map\n' $T > lx/lxmap.sh
 cat > lx/mkv.sh <<'E'
 #!/bin/bash
@@ -36,10 +37,10 @@ go(){ lx/lxwatch.sh lxF > w.out 2>&1 & P=$!; }; till(){ local i; for i in $(seq 
 ok(){ if till "$2" $3; then echo "ok   $1"; else echo "FAIL $1"; cat calls lx.log w.out 2>/dev/null | tail -12; fi; }
 sed -i 's#stat -c %g /dev/$sr#echo 24#' lx/cd.sh
 reset; go; ok "clean CD: server verdict, local copy gone, ejected" 'grep -q "^cdejected CD_00000001 ejected" calls && [ -s ejects ] && [ -z "$(ls cdout)" ]'
-ok "  cyanrip options" 'grep -q -- "-s 6 -P 3 -r 10 -o flac -D flac -T simple -U -Z 1 -R 1" scene.args' 1; ok "  5 files in the MD5 list, 3 FLAC tests, exit 0" '[ $(wc -l < CD_00000001.md5) = 5 ] && [ $(grep -c "^0 " CD_00000001.flact) = 3 ] && [ "$(cat CD_00000001.exit)" = 0 ] && grep -q "  flac/01 - Song 1.flac" CD_00000001.md5' 1
+ok "  cyanrip options" 'grep -q -- "-s 6 -P 3 -r 10 -o flac -D flac -T simple -U -Z 1 -R 1" scene.args' 1; ok "  7 files in the MD5 list (disc-info.json and the data track too), 3 FLAC tests, exit 0" '[ $(wc -l < CD_00000001.md5) = 7 ] && grep -q "  flac/disc-info.json" CD_00000001.md5 && grep -q "  flac/04 - Data.bin" CD_00000001.md5 && [ $(grep -c "^0 " CD_00000001.flact) = 3 ] && [ "$(cat CD_00000001.exit)" = 0 ] && grep -q "  flac/01 - Song 1.flac" CD_00000001.md5' 1
 ok "  drive speed never touched, one drive in the container, no DVD rip" '[ ! -e speeds ] && [ $(grep -o -- "--device" dockerruns | wc -l) = 1 ] && [ ! -e dvdstarts ]' 1
 reset; echo nomb > scene; go; ok "not on MusicBrainz: ripped without tags" 'grep -q "^cdejected CD_00000001 ejected" calls && grep -q -- "-N -a album=Unknown CD CD_00000001" scene.args && [ $(wc -l < scene.args) = 2 ]'
-reset; echo mbdown > scene; go; ok "MusicBrainz down: asked 3 times, then without tags" 'grep -q "^cdejected" calls && [ $(wc -l < scene.args) = 4 ]'
+reset; echo mbdown > scene; go; ok "MusicBrainz down: asked once, then without tags" 'grep -q "^cdejected" calls && [ $(wc -l < scene.args) = 2 ]'
 reset; echo "NOTCLEAN track 2" > verdict; go; ok "not clean: stays in the drive" 'grep -q "NOT CLEAN" lx.log'; sleep 4; ok "  not ejected, not started again" '[ ! -e ejects ] && [ $(wc -l < dockerruns) = 1 ]' 1; echo open > $V.state; sleep 2; echo disc > $V.state; ok "  tray opened and closed: read again" '[ $(wc -l < dockerruns) = 2 ]'
 reset; touch srvdown; go; ok "copy not possible after the rip: waits, keeps rip and disc" 'grep -q "copy waits" lx.log && [ -e cdout/CD_00000001.exit ] && [ ! -e ejects ]'; rm srvdown; ok "  back: finished and ejected" 'grep -q "^cdejected CD_00000001 ejected" calls && [ $(wc -l < dockerruns) = 1 ]'
 reset; echo "COPYFAIL md5" > verdict; go; ok "server copy wrong: rip kept, disc kept" 'grep -q "COPY of" lx.log && [ -e cdout/CD_00000001 ] && [ ! -e ejects ]'

@@ -1,7 +1,7 @@
 #!/bin/bash
-# DVDs with fakes: lxwatch.sh / lxcheck.sh / linreread.py / lxattach.sh / lxmap.sh. No real drive or docker. Usage: tests/dvd.sh
+# DVDs with fakes: lxwatch.sh / lxcheck.sh / linreread.py (lxattach.sh, lxmap.sh: attach.sh). No real drive or docker. Usage: tests/dvd.sh
 SRC=$(cd "$(dirname "$0")/.." && pwd); T=/tmp/lxw; [ -n "$T" ] && rm -rf $T; mkdir -p $T/{lx,bin,dev,st,out,log,run}; cd $T
-cp $SRC/*.sh $SRC/*.py $SRC/tests/drives.tab lx/; mv lx/linid.py lx/linid_real.py; cp lx/lxmap.sh lxmap_real.sh; chmod +x lx/*.sh
+cp $SRC/*.sh $SRC/*.py $SRC/tests/drives.tab lx/; mv lx/linid.py lx/linid_real.py; chmod +x lx/*.sh
 cat > lx/linid.py <<'E'
 import sys,runpy
 if sys.argv[1]=='--state':
@@ -62,9 +62,3 @@ reset; echo 'sleep 6; '"$good" > scen; go; till '[ -s starts ]'; sleep 1; kill -
 reset; NEEDGB=999999 go; ok "disk full: held, not ejected, one alert" 'grep -q "^alert lxhold_disk" calls && grep -q "|hold|" st/lxF.now && [ ! -e ejects ] && [ ! -e starts ]'; kill $P
 echo "== check"; rm -rf out/*; python3 $SRC/tests/mkiso.py out/H "TEST DISC" zero=500:20 > /dev/null; lx/lxcheck.sh $T/$V.iso H; echo "exit $?"; cmp out/H $V.iso && echo patched
 python3 $SRC/tests/mkiso.py out/H "TEST DISC" zero=500:300 > /dev/null; cp out/H z.iso; lx/lxcheck.sh $T/z.iso H; echo "exit $?"; head -c 1100000 $V.iso > short.iso; lx/lxcheck.sh $T/short.iso H; echo "exit $?"; lx/lxcheck.sh - H; echo "exit $?"
-echo "== map"; rm -rf sys; mkdir -p "sys/2-1/2-1:1.0/host3/target3:0:0/3:0:0:0"/{block/sr7,scsi_generic/sg9}; printf 'hub port sta spd dev      sockfd local_busid\nss  0008 006 005 00050001 000003 2-1\nss  0009 004 000 00000000 000000 0-0\n' > vs; VHCI=$T/vs USBDEV=$T/sys ./lxmap_real.sh 2>/dev/null || { cp lxmap_real.sh lx/m.sh; VHCI=$T/vs USBDEV=$T/sys lx/m.sh; }
-echo "== attach"; cat > u <<'E'
-#!/bin/bash
-[ "$1" = list ] && { printf '5-1    152d:0578  USB Mass Storage Device     Shared\n8-1    152d:0578  USB Mass Storage Device     Shared\n9-1  1:1  x    Attached\n10-1  1:1 x   Not shared\n'; exit; }; echo "$*" >> /tmp/lxw/attached
-E
-chmod +x u; : > map; echo "OK G: " > win; USBIPD=$T/u lx/lxattach.sh; echo "Windows rip running: $(cat attached 2>/dev/null || echo none)"; echo "" > win; USBIPD=$T/u lx/lxattach.sh; echo "no answer: $(cat attached 2>/dev/null || echo none)"; echo "OK " > win; USBIPD=$T/u lx/lxattach.sh; echo "Windows idle: $(xargs < attached)"; rm attached; touch noattach; USBIPD=$T/u lx/lxattach.sh; echo "noattach: $(cat attached 2>/dev/null || echo none)"

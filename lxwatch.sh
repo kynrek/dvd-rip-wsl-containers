@@ -50,7 +50,7 @@ tendbd(){ # follow a Blu-ray to its end: read without errors, folder complete, c
       if [ $z -gt 2000000000 ]; then if [ $best -gt 0 ] && [ $((d * 3)) -lt $best ] && [ $z -lt $((bytes - 200000000)) ]; then [ -n "$sp" ] || log "$rn: slow spot at $((z/1000000)) MB: $((d/10)).$((d%10)) MB/s, best so far $((best/10)).$((best%10))"; sp=1; else sp=""; fi; [ $d -gt $best ] && best=$d; fi; fi
     [ "$(srnow)" = "$sr" ] || usb=1; [ $(( $(now) - tp )) -gt $HANG ] && hang=1
     if [ -n "$usb$hang" ]; then timeout 60 docker kill mkv_$n >/dev/null 2>&1; sleep 2
-      [ "$(docker inspect -f '{{.State.Running}}' mkv_$n 2>/dev/null)" = true ] && { log "$rn: container does not stop"; R alert "lxstuck_$n" "The $desc is stuck: MakeMKV on $lab does not stop. Unplug that drive and plug it back in."; sleep 60; return; }; fi
+      [ "$(docker inspect -f '{{.State.Running}}' mkv_$n 2>/dev/null)" = true ] && { log "$rn: container does not stop"; R alert "lxstuck_$n" "The $desc is stuck: MakeMKV on $lab does not stop. When no other drive is ripping, restart the usbipd service (README, Problems)."; sleep 60; return; }; fi
     sleep $TICK; done
   docker info >/dev/null 2>&1 || { hb nodocker "$lab" "$rn"; sleep 10; return; }
   docker rm mkv_$n >/dev/null 2>&1; hb checking "$lab" "$rn"; tr '\r' '\n' < "$lg" 2>/dev/null | grep -a '^MSG' > $S/$n.msg
@@ -89,7 +89,7 @@ tend(){ # follow the running container to its end, then check and hand over
       if [ $best -gt 0 ] && [ $((d * 3)) -lt $best ]; then [ -n "$sp" ] || log "$rn: slow spot at $((z/1000000)) MB: $((d/10)).$((d%10)) MB/s, best so far $((best/10)).$((best%10))"; sp=1; else sp=""; fi; [ $d -gt $best ] && best=$d; fi
     [ "$(srnow)" = "$sr" ] || usb=1; [ $(( $(now) - tp )) -gt $HANG ] && hang=1
     if [ -n "$usb$hang" ]; then timeout 60 docker kill mkv_$n >/dev/null 2>&1; sleep 2
-      [ "$(docker inspect -f '{{.State.Running}}' mkv_$n 2>/dev/null)" = true ] && { log "$rn: container does not stop"; R alert "lxstuck_$n" "The $desc is stuck: MakeMKV on $lab does not stop. Unplug that drive and plug it back in."; sleep 60; return; }; fi
+      [ "$(docker inspect -f '{{.State.Running}}' mkv_$n 2>/dev/null)" = true ] && { log "$rn: container does not stop"; R alert "lxstuck_$n" "The $desc is stuck: MakeMKV on $lab does not stop. When no other drive is ripping, restart the usbipd service (README, Problems)."; sleep 60; return; }; fi
     sleep $TICK; done
   docker info >/dev/null 2>&1 || { hb nodocker "$lab" "$rn"; sleep 10; return; }
   rc=$(docker inspect -f '{{.State.ExitCode}}' mkv_$n 2>/dev/null); docker rm mkv_$n >/dev/null 2>&1; hb checking "$lab" "$rn"
@@ -117,7 +117,7 @@ tend(){ # follow the running container to its end, then check and hand over
   log "FAILED $rn ($lab), $kind, time $c: ${why:-exit ${rc:-?}, no message}"; Rwait fail "$rn" $kind "${why:-MakeMKV ended with exit ${rc:-?} and no message}" $c; rm -f $S/$n.run
   pause=$(( $(now) + PAUSE * (c>0?c:1) )); }
 
-startcd(){ # $toc : music CD in the drive (any audio track; a data part is skipped)
+startcd(){ # $toc : music CD in the drive (any audio track; data tracks are copied too)
   local out f c m model rest off ar; lab="Audio CD"; fp=$(cdkey "$toc"); key="$fp|$lab"; [ "$key" = "$last" ] && { seen=left; return; }
   if ! docker image inspect $CDIMG >/dev/null 2>&1; then docker info >/dev/null 2>&1 || { hb nodocker "$lab"; sleep 10; return; }
     log "MUSIC CD: the CD ripper ($CDIMG) is not installed, disc left in the drive"; R alert lxcdimg "There is a music CD in the $desc. The Linux CD ripper is not installed yet; the disc is fine and stays in the drive."; settle; seen=left; return; fi
@@ -138,7 +138,7 @@ tendcd(){ # follow a music CD to its end; handoff.sh checks it against AccurateR
     hb ripping "$lab" "$rn"; z=$(du -sb $o/$rn $o/$rn.out 2>/dev/null | cut -f1 | xargs); [ "$z" = "$lz" ] || { lz=$z; tp=$(now); }
     [ "$(srnow)" = "$sr" ] || usb=1; [ $(( $(now) - tp )) -gt ${CDHANG:-1800} ] && hang=1; [ $(( $(now) - t0 )) -gt ${CDMAX:-14400} ] && long=1
     if [ -n "$usb$hang$long" ]; then timeout 60 docker kill mkv_$n >/dev/null 2>&1; sleep 2
-      [ "$(docker inspect -f '{{.State.Running}}' mkv_$n 2>/dev/null)" = true ] && { log "$rn: container does not stop"; R alert "lxstuck_$n" "The $desc is stuck: the CD ripper does not stop. Unplug that drive and plug it back in."; sleep 60; return; }; fi
+      [ "$(docker inspect -f '{{.State.Running}}' mkv_$n 2>/dev/null)" = true ] && { log "$rn: container does not stop"; R alert "lxstuck_$n" "The $desc is stuck: the CD ripper does not stop. When no other drive is ripping, restart the usbipd service (README, Problems)."; sleep 60; return; }; fi
     sleep $TICK; done
   docker info >/dev/null 2>&1 || { hb nodocker "$lab" "$rn"; sleep 10; return; }
   docker rm mkv_$n >/dev/null 2>&1; hb checking "$lab" "$rn"
@@ -183,7 +183,7 @@ while :; do
   [ -z "$lab" ] && [[ $fp =~ ^[0-9a-f]{32}$ ]] && lab="NOLABEL_${fp:0:8}"
   key="$fp|$lab"; [ "$key" = "$last" ] && { seen=left; continue; }
   if [ -z "$lab" ] && [ -s $S/$n.off ]; then log "DRIVE STUCK: no sector can be read since the drive error on this disc (${fp:-no answer})"
-    R alert "lxwedge_$n" "The $desc stopped working after a read timeout on its disc: it answers every read with an error. Unplug that drive (USB and power), plug it back in, and try the disc in a full-size drive."; settle; seen=left; continue; fi
+    R alert "lxwedge_$n" "The $desc stopped working after a read timeout on its disc: it answers every read with an error. When no other drive is ripping, restart the usbipd service (README, Problems), and try the disc in another drive."; settle; seen=left; continue; fi
   if [ -z "$lab" ]; then log "UNREADABLE disc: ${fp:-no answer}"; pr=$(timeout 40 python3 -I $X/bdfs.py probe /dev/$sr 2>/dev/null)
     case $pr in *bd=no*sense=*/30/*) say="The disc in the $desc is of a kind this drive cannot read, most likely a Blu-ray. This drive reads only DVDs and CDs: use a Blu-ray drive.";;
       *bd=no*) say="The disc in the $desc cannot be read as a DVD or a music CD (${fp:-no answer}). If it is a Blu-ray: this drive reads only DVDs and CDs, use a Blu-ray drive. Otherwise it may be badly scratched. It is left in the drive.";;

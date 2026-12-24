@@ -82,7 +82,7 @@ case $c in
   cdfinish) rn=$1; [[ $rn =~ ^CD_[0-9a-f_]+$ ]] || exit 1; [ -s $B/st/res_$rn ] && { cat $B/st/res_$rn; exit 0; }; o=$B/cdout; key=$(cat $F/$rn 2>/dev/null)
     [ -s $o/$rn.md5 ] && sums $o/$rn < $o/$rn.md5 || { alert "cdmd5_$rn" "$rn changed on the work disk after the rip. Not the disc's fault."; ans "FAILED the files on the work disk do not match their MD5 list"; }
     IFS=$'\t' read -r v src name why < <(python3 -I $X/cdcheck.py finish $o/$rn); [ -n "$v" ] || { echo "WAIT cdcheck.py gave no answer"; exit 0; }
-    [ "$v" = clean-consistent ] && [ "$(cat $B/st/ar_$rn 2>/dev/null)" = known ] && { v=retry; why="AccurateRip knows this disc but gave no answer during the rip"; }
+    [ "$v" = clean-consistent ] && [[ $why = "not in AccurateRip"* ]] && [ "$(cat $B/st/ar_$rn 2>/dev/null)" = known ] && { v=retry; why="AccurateRip knows this disc but gave no answer during the rip"; }
     case $v in
     clean|clean-consistent) mkdir -p "$CDDEST" || { echo "WAIT $CDDEST is not there"; exit 0; }; t=$CDDEST/$name; [ -e "$t" ] && t="$CDDEST/$name ($rn)"; [ -e "$t" ] && { echo "WAIT $t is already there"; exit 0; }
       p=$CDDEST/.$rn.part; s=${src#$o/$rn/}; ok=""; for i in 1 2 3; do rm -rf "$p"; cp -r "$src" "$p" && sync -f "$p" && sed "s#  $s/#  #" $o/$rn.md5 | sums "$p" && { ok=1; break; }; done

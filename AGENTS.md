@@ -55,7 +55,8 @@ cat /sys/devices/platform/vhci_hcd.0/status         # the 16 USB places
 ## 4. Settings
 
 Ask the user where finished discs should go, then edit `~/dvdrip/config.env`: `DEST`, `BDDEST`, `CDDEST`, `NOTIFY`. The folders must exist and be writable.
-Rename drives in the third column of `~/dvdrip/lx/drives.tab` to something the user recognises. Keep the first two columns.
+Rename drives in the third column of `~/dvdrip/lx/drives.tab` to something the user recognises. Keep the first two columns: the first is the
+drive's own ID (often its serial number), so never show or post it.
 For audio CDs, every drive model needs a line in `offsets.txt`; `install.sh` names the ones that are missing. Take the number from the AccurateRip list.
 Never guess it.
 

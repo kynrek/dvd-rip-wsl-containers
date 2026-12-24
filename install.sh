@@ -20,7 +20,7 @@ if ! docker info >/dev/null 2>&1; then sudo systemctl enable --now docker; id -n
 
 step "files in $B"
 mkdir -p $B/{lx,out,log,st,checks,bd,cdout} $B/homes/template/.MakeMKV ~/.config/systemd/user
-cp "$S"/*.sh "$S"/*.py "$S"/arpress.c "$S"/Dockerfile.cyanrip "$S"/offsets.txt $B/lx/; chmod +x $B/lx/*.sh; cp "$S"/systemd/* ~/.config/systemd/user/
+cp "$S"/*.sh "$S"/*.py "$S"/*.c "$S"/Dockerfile.cyanrip "$S"/offsets.txt $B/lx/; chmod +x $B/lx/*.sh; cp "$S"/systemd/* ~/.config/systemd/user/
 [ -f $B/config.env ] || cp "$S/config.env.example" $B/config.env
 
 step "MakeMKV key"
@@ -39,12 +39,15 @@ sudo modprobe vhci_hcd 2>/dev/null || true; cd ${CDRV:-/mnt/c}
 "$U" list </dev/null | tr -d '\r' | sed -n '/^Connected/,/^Persisted/p' | grep -E '^[0-9]+-[0-9]+' | grep -E ' Shared( \(forced\))?$' | while read -r bus _; do
   echo "attaching $bus"; "$U" attach --wsl --busid "$bus" </dev/null 2>&1 | grep -iE 'error|fail|busy' || true; done      # one at a time
 touch $B/lx/drives.tab; sleep ${SETTLE:-8}; i=$(grep -oE '\|drive[0-9]+\|' $B/lx/drives.tab | tr -dc '0-9\n' | sort -n | tail -1 || true)
-while read -r _ bus sr _; do [ -n "$sr" ] || continue; grep -q "^$bus|" $B/lx/drives.tab && continue
-  i=$((i+1)); m=$(cat ${SYSB:-/sys/block}/$sr/device/{vendor,model} | xargs); echo "$bus|drive$i|$m" >> $B/lx/drives.tab
+seen=" "; while read -r _ bus sr _; do [ -n "$sr" ] || continue      # a drive is known by its own ID (lxid.py), not by its USB port
+  id=$(python3 -I $B/lx/lxid.py $sr </dev/null || true); [ -n "$id" ] || { echo "note: the drive on port $bus gives no ID, skipped. Run install.sh again when it is idle"; continue; }
+  case $seen in *" $id "*) echo "note: two drives give the same ID; only the first one is used (port $bus is skipped)"; continue;; esac; seen="$seen$id "
+  grep -q "^$id|" $B/lx/drives.tab && continue; grep -q "^$bus|" $B/lx/drives.tab && { sed -i "s/^$bus|/$id|/" $B/lx/drives.tab; continue; }      # a list from before: port numbers become IDs
+  i=$((i+1)); m=$(cat ${SYSB:-/sys/block}/$sr/device/{vendor,model} | xargs); echo "$id|drive$i|$m" >> $B/lx/drives.tab
   [ -n "$(cat $B/lx/offsets.txt $B/offsets.txt 2>/dev/null | awk -F'|' -v m="$m" '!/^#/ && $1!="" && index(m,$1)')" ] || echo "note: no AccurateRip read offset for '$m' yet. DVDs work; for music CDs add it to $B/offsets.txt"
 done < <($B/lx/lxmap.sh | sort -V -k2)
 [ -s $B/lx/drives.tab ] || die "no optical drive arrived in Linux. Run setup-windows.ps1 in Windows, close MakeMKV there, and look at 'usbipd list'"
-cat $B/lx/drives.tab
+awk -F'|' '{print $2": "$3}' $B/lx/drives.tab
 [ -n "$START" ] || { echo "not started (--no-start)"; exit 0; }
 
 step "start"

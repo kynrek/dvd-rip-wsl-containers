@@ -4,11 +4,21 @@ Each USB optical drive is handed from Windows to WSL 2 and gets its own containe
 
 - **DVD:** decrypted ISO made with MakeMKV, then checked for unread video sectors
 - **Blu-ray:** decrypted copy made with MakeMKV, checked file by file against the disc, saved as an image or a folder
-- **Audio CD:** FLAC made with [cyanrip](https://github.com/cyanreg/cyanrip), every track compared with AccurateRip
+- **Audio CD:** FLAC made with [cyanrip](https://github.com/cyanreg/cyanrip), every track compared with AccurateRip. A data track on the CD is copied too, sector by sector
 
 **The tray opens only after a rip without errors.** A disc with problems stays in its drive.
 
 Only rip discs you own, and check what the law allows where you live.
+
+## New on 2026-12-23
+
+- **Data tracks of audio CDs are copied**, one to one, next to the songs. Before, they were dropped. A CD with a data track no longer hangs at the last song.
+- **What the disc says about itself is saved** in `disc-info.json`: tracks, sessions, CD-Text, codes, gaps.
+- **Faster audio CDs:** a disc that AccurateRip knows is first read at full speed. MusicBrainz is asked once, and the disc never waits for it.
+- **Drives are recognised by their own ID**, not by their USB port. You can move them, and Windows can renumber its ports.
+- **A drive that comes back is attached within seconds.** It was a minute. Drives shared by force with usbipd count too.
+
+Updating: see [Update](#update). What has not been tried on real discs yet: see [Not tested](#not-tested).
 
 Setting this up with an AI agent? Point it at [AGENTS.md](AGENTS.md).
 
@@ -100,7 +110,7 @@ This installs WSL (Ubuntu) and usbipd-win if they are missing, and shares every 
 "Ubuntu" once to make your user, and run it again. Close MakeMKV in Windows first: it holds all drives open. `-Check` only looks.
 
 Sharing is needed once per drive and USB port. From then on Linux takes the drives by itself, also after a restart or replug. Windows no longer
-sees a drive while Linux has it.
+sees a drive while Linux has it. Share only drives: Linux takes every storage device that usbipd shares. A device that turns out to be a disk is let go again.
 
 **2. Set up Linux.** In Ubuntu, from a clone made inside WSL (not under `/mnt/c`):
 
@@ -126,13 +136,18 @@ instanceIdleTimeout=-1
 
 Put discs in. `~/dvdrip/lx/status.sh` shows what every drive is doing.
 
+### Update
+
+When no drive is ripping: `git pull`, `./install.sh`, then `systemctl --user restart 'dvdrip@*' dvdrip-attach.timer`. A drive list from before
+2026-12-23 holds port numbers. `install.sh` turns them into drive IDs for every drive that is attached at that moment, so attach them all first.
+
 ## Where things end up
 
 | Disc | Default folder | Setting |
 |---|---|---|
 | DVD | `~/dvdrip/out/NAME` (an ISO without extension), or `DEST/NAME.iso` | `DEST` |
 | Blu-ray | `~/dvdrip/bluray/NAME.iso` or a `BDMV` folder | `BDDEST`, `BD_FORMAT` |
-| Audio CD | `~/dvdrip/music/ARTIST - ALBUM [ID]` with FLAC, cue sheet, log and `rip.json` | `CDDEST`, `CD_MODE` |
+| Audio CD | `~/dvdrip/music/ARTIST - ALBUM [ID]` with FLAC, data tracks (`.bin`), cue sheet, log, `disc-info.json` and `rip.json` | `CDDEST`, `CD_MODE` |
 | Audio CD that is not clean | `~/dvdrip/notclean` | |
 
 Every copy is read back and compared by MD5 before the original is deleted. Results are in `~/dvdrip/results.log`, details per drive in `~/dvdrip/lx.log`.
@@ -145,30 +160,66 @@ Every copy is read back and compared by MD5 before the original is deleted. Resu
 | Read error | One more read at low speed. If that fails too, the disc stays in the drive and you get an alert |
 | DVD with blank video sectors | Read again from the disc. Real data is patched in. If any stay unread, the disc stays in the drive |
 | No progress (10 minutes, 30 for CDs) | Only that container is ended, and the rip is tried again, 3 times in all |
-| Drive drops off USB | Not held against the disc. The drive is attached again within about a minute |
+| Drive drops off USB | Not held against the disc. The drive is attached again, usually within seconds |
 | Already ripped | Recognised by its contents, tray opens |
 
 ### Audio CDs
 
-- If AccurateRip knows the disc, each track is read once. Tracks that do not match are read again until two reads agree. `CD_MODE=twice` reads
+- If AccurateRip knows the disc, each track is read once at full speed: a match proves the track. Tracks that do not match are read again until two
+  reads agree. If the fast read logs any error, the whole disc is read again with full error checking (paranoia). `CD_MODE=twice` reads
   everything twice. For one of our CDs, reading once took 17 minutes instead of 34.
 - Your CD can be another pressing than the one in the database: the same audio, shifted by a fixed number of samples. `arpress` looks for one shift
   that fits all tracks. The audio itself is never changed.
 - Discs AccurateRip does not know count as clean when every track gives the same result twice.
 - Each drive model needs its **read offset**. Ours are in `offsets.txt`; add yours to `~/dvdrip/offsets.txt` from the
   [AccurateRip list](http://www.accuraterip.com/driveoffsets.htm).
-- Names come from MusicBrainz. Unknown discs are ripped as "Unknown CD". Data tracks on a CD are not saved.
+- Sometimes AccurateRip knows a disc but has no entry for one of its tracks. Such a track counts when two reads agree.
+- Names come from MusicBrainz. Unknown discs are ripped as "Unknown CD".
+- `mcfast.so` is loaded into cyanrip. cyanrip asks the drive for every sector whether the disc was changed, about 3 ms over USB/IP, which
+  held our drives at 4-5x. Now the drive is asked 4 times a second.
+
+### Data tracks on audio CDs
+
+Many CDs have a second session with files or video. It is copied like this:
+
+- `cdraw` reads every sector of the data track raw (2352 bytes, with its error-correction bytes) into `NN - Title.bin`. It checks each sector's
+  address and checksum (EDC). A bad sector is read up to 20 more times.
+- The `.bin` is in the same cue sheet as the FLAC files, marked as session 2. So the folder is the whole disc: songs in FLAC, data as it is on the disc.
+- **One bad sector and the disc does not count as clean.** `rip.json` has the number of sectors, the checksums that were right, and the list of files.
+- Up to two empty sectors that a CD burner leaves at the very end can be unreadable. They are written as zeros and named in the log.
+- The hang: drives with a positive read offset make cyanrip ask for one or two sectors after the last song. On these CDs that is the gap before the data
+  session, which no drive can read, and cyanrip then waits forever. `mcfast.so` answers with silence there, only inside that gap, and logs each sector.
+
+### What is saved about the disc
+
+`cdinfo.py` asks the drive before the rip starts, for at most 75 seconds, and never stops a rip. `disc-info.json` holds: drive model and firmware (no
+serial number), table of contents, all sessions with the raw lead-in entries, whether it is a pressed disc or a CD-R, CD-Text, barcode, and per track the
+ISRC, flags and the gap before the song. The drive's raw answers are kept as hex next to the explanation.
 
 ### Blu-rays
 
 MakeMKV must support your drive (see the LibreDrive section of the MakeMKV forum). The copy is checked against the disc's own file list, every
 playlist entry must have its clip, and every video packet must be intact.
 
+## Not tested
+
+These parts pass the simulated tests in `tests/`, or are only written, and have **not** been run for real:
+
+- **Data tracks:** tried on one real CD, with one data track after 20 songs. All 20 songs matched AccurateRip, and all 46,830 data sectors had the right
+  checksum in two reads. CDs with the data first, several data tracks, or Mode 2 (XA) data have not been tried.
+- **`disc-info.json`:** the file list of the data track was read from that CD. The questions to the drive have not run on a real disc.
+- **This public version of the CD scripts:** the same steps as ours, but put together differently (programs built into the image, `cdcheck.py` instead of
+  our database). It has not ripped a real disc.
+- **A disk in an old drive's port** being let go again: only simulated.
+
 ## Good to know
 
-- `/dev/srN` numbers change each time drives are attached. The scripts know a drive by its Windows USB port, so keep each drive on its port.
+- `/dev/srN` numbers change each time drives are attached. The scripts know a drive by the ID it reports (its serial
+  number), so it can move to another port. `drives.tab` holds these IDs: leave it out when you post your setup somewhere.
+- Two drives that report the same ID, or none, cannot be told apart. Only one of them is used, and `install.sh` says so.
 - `python3 ~/dvdrip/lx/speed.py sr1` shows a drive's maximum and current speed.
 - Rip again without opening the tray: `touch ~/dvdrip/st/drive1.poke`. To rip a finished disc again, delete its line in `~/dvdrip/ripped.txt`.
+- Leave one port to Windows: `touch ~/dvdrip/noattach_5-1` (the number from `usbipd list`).
 - Pause everything: `touch ~/dvdrip/STOP`. Running rips finish first. Delete the file to go on.
 - **Give the drives back to Windows:** `touch ~/dvdrip/noattach`, wait for the rips to end, then run `setup-windows.ps1 -Undo` as administrator.
 - MakeMKV's container has network access, because MakeMKV downloads its own data files. `MKVNET=none` turns that off.
@@ -178,12 +229,27 @@ playlist entry must have its clip, and every video packet must be intact.
 
 | You see | Do this |
 |---|---|
-| `Device busy (exported)` when attaching | Close MakeMKV in Windows, then unplug the drive and plug it back in |
-| All drives leave Linux at once | The usbipd service crashed, see above. As administrator: `Restart-Service usbipd`. The drives come back by themselves |
+| `Device busy (exported)` when attaching | Close MakeMKV in Windows: the drive is then attached by itself. If not, see [Restarting usbipd](#restarting-usbipd) |
+| All drives leave Linux at once | The usbipd service crashed, see above. As administrator: `Restart-Service usbipd`. See [Restarting usbipd](#restarting-usbipd) |
 | `usbipd attach` hangs | Restart the usbipd service, then attach one drive at a time |
 | A drive does not attach, others do | Count the USB 2 and USB 3 places, see "How many drives" |
-| A drive keeps dropping off | Other cable, other port, or a powered hub |
+| One drive is missing or stuck | Restarting the usbipd service can free it, but see [the next section](#restarting-usbipd) first |
 | `HOLD` in `lx.log` | Not enough free disk space or memory; it goes on by itself |
+
+### Restarting usbipd
+
+`Restart-Service usbipd` (as administrator) breaks off every running rip, so do it when nothing is ripping. It is also not harmless: on 2026-12-23 one such
+restart left 8 of our 16 drives stuck. Windows then shows a "VBoxUSB" device on the drive's port, and `usbipd list` does not show the drive. Restarting only
+that device freed 7 of the 8. As administrator, find the `VID_80EE&PID_CAFE` device of the stuck
+drive with the first command. Drives that work in Linux have such a device too, so compare its last part with what `usbipd state` lists:
+
+```powershell
+pnputil /enum-devices /connected /class USB
+```
+
+```powershell
+pnputil /restart-device "USB\VID_80EE&PID_CAFE\..."
+```
 
 ## Files
 
@@ -195,15 +261,28 @@ playlist entry must have its clip, and every video packet must be intact.
 | `lxwatch.sh` | One drive: wait, rip, check, eject, retry |
 | `handoff.sh` | Names, copies, list of finished discs, alerts. **Change this one to fit your own setup** |
 | `mkv.sh`, `cd.sh` | Start the MakeMKV or cyanrip container with one drive |
-| `cdjob.sh`, `arpress.c`, `Dockerfile.cyanrip` | Inside the CD container: rip, read again, look for another pressing |
+| `cdjob.sh`, `Dockerfile.cyanrip` | Inside the CD container: rip, read again, copy data tracks. The image builds the three C programs |
+| `arpress.c`, `mcfast.c`, `cdraw.c` | Other pressings in AccurateRip; loaded into cyanrip for speed and the gap before a data track; raw copy of a data track |
+| `cdinfo.py` | What a CD says about itself, and the file list of a data track |
 | `cdcheck.py`, `lxcd.py`, `offsets.txt` | CD disc IDs, verdict, table of contents, read offsets |
 | `bdfs.py` | Reads the Blu-ray file system, checks the rip and the finished image |
 | `linid.py`, `lxcheck.sh`, `vobcheck.py`, `linreread.py`, `protdetect.py` | DVD fingerprint, unread sectors, reading them again, telling damage from copy protection |
-| `lxattach.sh`, `lxmap.sh`, `speed.py` | Attach drives that dropped out, find `srN` by USB port, drive speed |
+| `lxattach.sh`, `lxmap.sh`, `lxid.py`, `speed.py` | Attach drives that dropped out, find `srN` by drive ID, read that ID, drive speed |
+| `lxstat.sh` | State of every drive for programs |
 | `tests/run.sh` | Tests with simulated drives, about 3 minutes |
 
 `lxwatch.sh`, `cdjob.sh`, `bdfs.py` and the DVD checks are what we run every day. `install.sh`, `setup-windows.ps1`, `handoff.sh` and `cdcheck.py`
 replace our own server parts. They pass the tests here but have not yet been through a full install on another PC.
+
+### Building the C programs
+
+`install.sh` does it: the image is built from `Dockerfile.cyanrip`. No binaries are in this repo. By hand:
+
+```bash
+gcc -O2 -static -o arpress arpress.c
+gcc -O2 -static -o cdraw cdraw.c
+gcc -O2 -shared -fPIC -o mcfast.so mcfast.c -ldl
+```
 
 ## License
 

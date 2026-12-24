@@ -1,7 +1,8 @@
 [Unit]
-Description=Every minute: drives that dropped out of WSL
+Description=Every 10 seconds: drives that dropped out of WSL
 [Timer]
 OnStartupSec=60
-OnUnitInactiveSec=60
+OnUnitInactiveSec=10
+AccuracySec=1
 [Install]
 WantedBy=timers.target

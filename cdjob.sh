@@ -1,6 +1,8 @@
 #!/bin/bash
 # cdjob.sh DEV RIP OFFSET [once|twice|recheck [ARID]] : runs inside the CD container. It writes to /cd:
 #   RIP/flac/ (FLAC per track, cyanrip .log, .cue)   RIP.out all output   RIP.md5 "md5  rel/path"   RIP.flact flac -t per file   RIP.exit last
+# With "once" the first pass runs at full speed without paranoia (-P 0): an AccurateRip match proves the track anyway. If that
+# pass ends with an error or logs read errors, the whole disc is read once more with -P 3. Everything that is read again (second pass, other modes) uses -P 3.
 # -P 3 paranoia max, AccurateRip v1/v2, read offset -s, no cover art, MusicBrainz tags.
 # Without "once": -Z 1, every track read until two reads agree. With "once" (discs AccurateRip knows): every track read once; then only the
 # tracks without an AccurateRip match are read again with -Z 1, into RIP.p2, and their log is kept as "NAME.reread.log" next to the first one.
@@ -8,10 +10,11 @@
 # tracks. If that fits better, "NAME.pressing.txt" says so and only tracks that do not match at that shift are read again. The audio is never changed.
 # recheck: reads no disc; only this pressing check on the files that are there.
 # A read error in the first pass ends it there. A second pass that does not finish, or meets another disc, gives a non-zero exit code: never clean.
+# Data tracks are copied last, with cdraw: exit 93 when a sector is bad. disc-info.json is what cdinfo.py read from the disc before the rip (cd.sh).
 dev=$1; rn=$2; off=$3; how=$4; arid=$5; cd ${CDD:-/cd} || exit 1; mkdir -p "$rn"; [ "$how" = recheck ] && code=$(cat "$rn.exit"); rm -rf "$rn".{exit,md5,flact,p2,ar.*}
 say(){ echo "=== $*" >> "$rn.out"; }
-rip(){ local d=$1; shift; local a=(-d "$dev" -s "$off" -P 3 -r 10 -o flac -D flac -T simple -U "$@"); echo "=== $(date '+%FT%T') cyanrip ${a[*]}" >> "$rn.out"
-  (cd "$d" && exec cyanrip "${a[@]}" < /dev/null) >> "$rn.out" 2>&1; code=$?; echo "=== exit $code" >> "$rn.out"; }
+rip(){ local d=$1; shift; local a=(-d "$dev" -s "$off" -P "${PL:-3}" -r 10 -o flac -D flac -T simple -U "$@"); echo "=== $(date '+%FT%T') cyanrip ${a[*]}" >> "$rn.out"
+  (cd "$d" && exec env ${MCFAST:+LD_PRELOAD=$MCFAST} CDDEV="$dev" cyanrip "${a[@]}" < /dev/null) >> "$rn.out" 2>&1; code=$?; echo "=== exit $code" >> "$rn.out"; }
 noflac(){ [ -z "$(find "$rn" -name '*.flac' -print -quit)" ]; }
 f1(){ sed -n "s/^$2:[[:space:]]*//p" "$1" | head -1; }                  # one header line of a cyanrip log
 # audio tracks of a log: "N ok|no FILE"; ok = the rule cdcheck.py uses: "accurately ripped, confidence N"
@@ -52,13 +55,29 @@ second(){ # the tracks AccurateRip does not confirm, read again; sets code
     x='^(REPLAYGAIN_TRACK_|R128_TRACK_)'; { metaflac --no-utf8-convert --export-tags-to=- "$f" | grep -vE "$x"; metaflac --no-utf8-convert --export-tags-to=- "$g" | grep -E "$x"; } > "$rn.p2/tags"
     metaflac --remove-all-tags "$g" && metaflac --no-utf8-convert --import-tags-from="$rn.p2/tags" "$g" && [ "$(metaflac --show-md5sum "$g")" = "$q" ] && mv "$g" "$f" || { say "track $t: could not be put in place"; code=92; return; }; done; pressing; }
 z=(-Z 1); [ "$how" = once ] && z=(); [ -n "$CDTRACKS" ] && z+=(-l "$CDTRACKS")      # CDTRACKS: tests only
+first(){ local p      # one try for the names; without an answer the disc is read without them: a drive never waits for a web site
+  : > "$rn.try"; p=$(stat -c %s "$rn.out" 2>/dev/null || echo 0); rip "$rn" "${z[@]}" -R 1; tail -c +$((p+1)) "$rn.out" > "$rn.try"
+if noflac && grep -qE 'Unable to find release info|MusicBrainz lookup failed|not found on MusicBrainz|MusicBrainz query failed|Could not connect to MusicBrainz|Error fetching/requesting/auth' "$rn.try"; then
+  rm -rf "${rn:?}"/*; rip "$rn" "${z[@]}" -N -a "album=Unknown CD $rn"; fi; }      # no release on MusicBrainz, or it is down: rip without tags
 if [ "$how" != recheck ]; then
-for i in 1 2 3; do : > "$rn.try"; p=$(stat -c %s "$rn.out" 2>/dev/null || echo 0); rip "$rn" "${z[@]}" -R 1; tail -c +$((p+1)) "$rn.out" > "$rn.try"
-  noflac && grep -qE 'Could not connect to MusicBrainz|MusicBrainz query failed' "$rn.try" && [ $i -lt 3 ] && { sleep ${MBW:-30}; continue; }; break; done
-if noflac && grep -qE 'Unable to find release info|MusicBrainz lookup failed|not found on MusicBrainz|MusicBrainz query failed|Could not connect to MusicBrainz' "$rn.try"; then
-  rm -rf "${rn:?}"/*; rip "$rn" "${z[@]}" -N -a "album=Unknown CD $rn"; fi      # no release on MusicBrainz, or it is down: rip without tags
+  [ "$how" = once ] && PL=0; first
+  if [ "$PL" = 0 ]; then PL=3; m=$(find "$rn/flac" -maxdepth 1 -name '*.log' 2>/dev/null | head -1)
+    [ "$code" = 0 ] && [ -n "$m" ] && [ "$(f1 "$m" 'Ripping errors')" = 0 ] || { say "the fast pass had errors (exit $code): the whole disc again with paranoia"; rm -rf "${rn:?}"/*; first; }; fi
 fi
 rm -f "$rn.try"; pressing; [ "$how" = once ] && second; rm -rf "$rn.p2" "$rn".ar.*
+datatracks(){ # the whole disc, one to one: every data track as raw 2352-byte sectors next to the songs (cdraw checks each sector's checksum) and in the same .cue. A bad sector: exit 93, never clean
+  local t a b m d f x c q; [ "$how" != recheck ] && [ "$code" = 0 ] && [ -x "${CDRAW:-/cdraw}" ] || return; m=$(find "$rn/flac" -maxdepth 1 -name '*.log' ! -name '*.reread.log' | head -1); [ -n "$m" ] || return; d=${m%/*}; c=$(find "$d" -maxdepth 1 -name '*.cue' | head -1)
+  x=$("${CDRAW:-/cdraw}" toc "$dev") || { say "data tracks: no table of contents"; code=93; return; }; [ -n "$x" ] || return
+  while read -r t a b; do f=""      # cyanrip already names every data track in the .cue (with the gap before it) and leaves its file empty: that file is filled
+    [ -n "$c" ] && f=$(awk -v t="$(printf 'TRACK %02d MODE' "$t")" '/^FILE /{l=$0} index($0,t){sub(/^FILE "/,"",l); sub(/" BINARY.*/,"",l); print l; exit}' "$c" | tr -d '\r')
+    [ -n "$f" ] && [ "${f#*/}" = "$f" ] && [ ! -s "$d/$f" ] || { say "data track $t: no empty place for it in the .cue"; code=93; return; }
+    say "data track $t: sectors $a to $((b-1))"; "${CDRAW:-/cdraw}" "$dev" "$a" "$b" "$d/$f" > "$rn.data" 2>> "$rn.out"; q=$?; cat "$rn.data" >> "$rn.out"
+    [ $q = 0 ] || { say "data track $t: NOT clean"; code=93; }; q=$(sed -n 's/^cdraw mode \([0-9]\).*/\1/p' "$rn.data"); say "data track $t result: $(tail -1 "$rn.data") | $f"
+    awk -v t="$t" -v m="${q:-1}" -v n="$(printf '  TRACK %02d MODE' "$t")" -v f="FILE \"$f\" BINARY" '
+      /^FILE /&&!d&&t>1{print "REM SESSION 01"; d=1}  index($0,f)==1&&t>1{print "REM SESSION 02"}  index($0,n)==1{sub(/MODE[0-9]/,"MODE" m)}  {print}' "$c" > "$rn.cue2" && [ -s "$rn.cue2" ] && cat "$rn.cue2" > "$c"
+    rm -f "$rn.data" "$rn.cue2"; done <<<"$x"; }
+datatracks
+d=$(find "$rn/flac" -maxdepth 1 -name '*.log' | head -1); [ -n "$d" ] && [ -s "$rn.info.json" ] && cp "$rn.info.json" "${d%/*}/disc-info.json"
 find "$rn" -type f -printf '%P\n' | sort | while IFS= read -r f; do s=$(md5sum < "$rn/$f") || exit; echo "${s%% *}  $f"; done > "$rn.md5"
 find "$rn" -name '*.flac' -printf '%P\n' | sort | while IFS= read -r f; do flac -t -s "$rn/$f" > /dev/null 2>&1; echo "$? $f"; done > "$rn.flact"
 echo "$code" > "$rn.exit.t" && mv "$rn.exit.t" "$rn.exit"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # handoff.sh, cdcheck.py, cdjob.sh, mkv.sh and status.sh with made-up discs in /tmp/lxho. No drive, docker or network. Usage: tests/handoff.sh   (needs genisoimage)
-SRC=$(cd "$(dirname "$0")/.." && pwd); T=/tmp/lxho; rm -rf $T; mkdir -p $T/{bin,st,out,bd,cdout,dvd,lib}; cd $T; export MKVB=$T ARSTUB=$T/ar FAKE=$T/scene CDD=$T/cdout MBW=0 PATH=$T/bin:$PATH; H=$SRC/handoff.sh; echo known > ar; : > scene.args
+SRC=$(cd "$(dirname "$0")/.." && pwd); T=/tmp/lxho; rm -rf $T; mkdir -p $T/{bin,st,out,bd,cdout,dvd,lib}; cd $T; export MKVB=$T ARSTUB=$T/ar FAKE=$T/scene CDD=$T/cdout CDRAW=$SRC/tests/fakecdraw.sh PATH=$T/bin:$PATH; H=$SRC/handoff.sh; echo known > ar; : > scene.args
 printf '#!/bin/bash\nexit 0\n' > bin/flac; printf '#!/bin/bash\n[ "$1" = --show-md5sum ] && md5sum < "$2" | cut -c1-32; exit 0\n' > bin/metaflac; cp $SRC/tests/fakecyanrip.py bin/cyanrip; printf '#!/bin/bash\necho "$1" >> %s/notes\n' $T > bin/note
 printf 'DEST=%s/dvd\nBDDEST=%s/lib\nCDDEST="%s/music lib"\nNOTIFY=%s/bin/note\n' $T $T $T $T > config.env; chmod +x bin/*
 ok(){ local i; for i in 1 2 3 4 5 6; do eval "$2" && { echo "ok   $1"; return; }; sleep .5; done; echo "FAIL $1"; tail -5 results.log; }
@@ -23,6 +23,11 @@ cds(){ o=$($H cdstart $1 "$(toc $1 $2)" "${3:-PIONEER DVD-RW DVR-S21 PR00}" desc
 cds d1 18000; ok "music CD: name, offset, read once ($o)" '[[ $o =~ ^RN\ CD_[0-9a-f]{8}\ 6\ once\ 003(-[0-9a-f]{8}){3}$ ]]'; a=$o; cds d2 18000; ok "  same CD in a second drive waits" '[[ $o = BUSY* ]]'; o=$a; rn=$(cut -d' ' -f2 <<<"$a")
 rip clean; fin; d="$T/music lib/Some Artist - Test_ Album_One [1E02D704]"; ok "  clean ($o)" '[[ $o = "CLEAN all 3 tracks match AccurateRip"* ]] && [ "$(ls "$d" | grep -c flac)" = 3 ] && [ -s "$d/rip.json" ] && grep -q "\"verdict\": \"clean\"" "$d/rip.json"'
 cds d1 18000; ok "  put in again: known" '[[ $o = DONE* ]]'
+ok "  data track: filled in, in the cue sheet as session 2" '[ $(stat -c %s "$d/04 - Data.bin") = 23520 ] && grep -q "all 10 sectors copied, 10 checksums right" "$d/rip.json" && [ "$(grep -A1 "REM SESSION 02" "$d"/*.cue | tail -1)" = "FILE \"04 - Data.bin\" BINARY" ] && grep -q "REM SESSION 01" "$d"/*.cue'
+cds d1 18050; rip databad; fin; ok "  a bad sector in the data track ($o)" '[[ $o = "NOTCLEAN data track 4 has 1 bad sectors"* ]]'
+cds d1 18060; CDRAW=/none rip clean; fin; ok "  data track not copied: never clean ($o)" '[[ $o = "NOTCLEAN data track 4 was not copied"* ]]'
+cds d1 18070; rip noentry; fin; ok "  AccurateRip has no entry for one track: two equal reads ($o)" '[[ $o = "CLEAN 2 of 3 tracks match AccurateRip; it has no entry for track 2"* ]]'
+cds d1 18080; rip readerr; ok "  errors in the fast pass: the whole disc again with paranoia" '[ "$(tail -2 scene.args | grep -o -- "-P [03]" | xargs)" = "-P 0 -P 3" ]'; fin
 cds d1 18100; rip badonce; fin; ok "  a track that only matches when read again ($o)" '[[ $o = CLEAN* ]]'
 cds d1 18200; rip mismatch; fin; ok "  a track that never matches ($o)" '[[ $o = "NOTCLEAN "*"(not: track 2)" ]] && [ -d notclean/$rn/flac ]'
 cds d1 18300; rip readerr; fin; ok "  read errors ($o)" '[[ $o = "NOTCLEAN 2 read errors"* ]]'
@@ -33,4 +38,6 @@ cds d1 18700; rip nomb; fin; ok "  not on MusicBrainz: Unknown CD" 'ls "music li
 echo known > ar; cds d1 18800; rip clean; echo x >> cdout/$rn/flac/01*; o=$($H cdfinish $rn); ok "  file damaged after the rip ($o)" '[[ $o = FAILED* ]]'; rm -rf cdout/*; $H cdfail $rn other x 1
 cds d1 18900 "ACME DVD 1"; ok "  drive without a known offset ($o)" '[[ $o = LEFT* ]]'; echo 'ACME|-24' > offsets.txt; cds d1 18900 "ACME DVD 1"; ok "  your own offsets.txt ($o)" '[[ $o = *" -24 once "* ]]'
 mkdir -p homes/template/.MakeMKV; echo x > homes/template/.MakeMKV/settings.conf; printf '#!/bin/bash\necho "$*" > %s/dk\n' $T > bin/docker; chmod +x bin/docker; $SRC/mkv.sh d1 sg1 sr1 A_1; ok "container: one drive, its own home" '[ $(grep -o -- "--device" dk | wc -l) = 2 ] && [ -s homes/d1/.MakeMKV/settings.conf ] && grep -q -- "--network bridge" dk'
+mkdir lx; cp $SRC/lxstat.sh $SRC/status.sh lx/; echo 'ID-x|d1|my drive' > lx/drives.tab; echo 'echo "d1 5-1 sr3 sg3"' > lx/lxmap.sh; chmod +x lx/*.sh; echo "$(date +%s)|ripping|MY DISC|MY_DISC" > st/d1.now
+ok "lxstat.sh: state for programs" 'lx/lxstat.sh | grep -qE "^DRV\|d1\|sr3\|[a-z]*\|[0-9]\|ripping\|MY DISC\|MY_DISC\|my drive$"'; ok "status.sh shows the port, not the drive ID" 'lx/status.sh | grep -q "^d1 *5-1 *sr3 *my drive" && ! lx/status.sh | grep -q ID-x'
 rm -rf $T

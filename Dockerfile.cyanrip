@@ -1,9 +1,11 @@
 # docker build --network host -t local/cyanrip:0.9.3.1 -f Dockerfile.cyanrip .
-# cyanrip and flac from Ubuntu's own archive, and arpress (built from arpress.c), which looks for other pressings in AccurateRip.
+# cyanrip and flac from Ubuntu's own archive, and three small programs of ours, built here from source:
+# arpress looks for other pressings in AccurateRip, mcfast.so is loaded into cyanrip (speed, CDs with a data track), cdraw copies data tracks.
 FROM ubuntu:26.04 AS build
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gcc libc6-dev
-COPY arpress.c /
-RUN gcc -O2 -static -o /arpress /arpress.c
+COPY arpress.c mcfast.c cdraw.c /
+RUN gcc -O2 -static -o /arpress /arpress.c && gcc -O2 -static -o /cdraw /cdraw.c && gcc -O2 -shared -fPIC -o /mcfast.so /mcfast.c -ldl
 FROM ubuntu:26.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cyanrip flac ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY --from=build /arpress /arpress
+COPY --from=build /arpress /cdraw /mcfast.so /
+ENV MCFAST=/mcfast.so
