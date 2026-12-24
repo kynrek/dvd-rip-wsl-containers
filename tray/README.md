@@ -38,6 +38,9 @@ A full restart can leave drives hanging in the USB sharing: usbipd does not list
    service to "Disabled" or run `uninstall.ps1`.
 3. **The app restarts the USB sharing by itself** when a drive still hangs after the repairs. It does this only when no drive is working or holds a disc,
    what every drive does is known, and no other USB device is in Linux through usbipd. At most once every 10 minutes.
+4. **Linux asks for a restart of one drive that stopped answering.** Windows then still says the drive is in Linux, but Linux shows no drive. After 60 seconds
+   `lxattach.sh` asks the service to restart that drive only, at most 3 times, 5 minutes apart, until the drive is seen again. Devices that were never seen as an
+   optical drive are left alone. Without this service nothing is asked.
 
 ## Install
 
@@ -88,6 +91,9 @@ Used with real drives, on one Windows 11 PC with 16 drives:
   itself. A second request started it, and all 16 drives came back.
 - **Restart USB sharing, this version**, with 16 idle drives: all were in Linux after 16 seconds. Before, one after another, it took over a minute. One
   attach failed and was tried again by itself. No drive hung that time.
+
+- **Restart of a drive that hung inside Linux**: one Blu-ray drive was back after about 20 seconds. A person started that restart; that Linux asks for it by
+  itself is only simulated.
 
 **Only tested with made-up devices:** everything under "What it does without asking", restarting several drives together, giving a drive to Windows,
 turning the lock-out off, and handing a disk back to Windows. `uninstall.ps1` has not been run at all.

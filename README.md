@@ -41,6 +41,8 @@ If Windows has to restart, run the same command again: it goes on from there. At
 - **Drives are recognised by their own ID**, not by their USB port. You can move them, and Windows can renumber its ports.
 - **A drive that comes back is attached within seconds**, and all drives at the same time. After a full restart, 16 idle drives were all in Linux after 16
   seconds; one after another it took over a minute. Drives shared by force with usbipd count too.
+- **A drive that stops answering in Linux is restarted by itself**, that drive only, through the tray app. The restart itself brought back one real drive
+  (a BU40N) in about 20 seconds; that it starts by itself is only tested with made-up drives.
 - **One installer for everything**, `setup.ps1`: finds the drives, sets up Linux, hands the drives over, installs the tray app.
 - **New drives need no setup.** Plug one in: it is named, handed over and gets its ripper by itself.
 - **`lxmetrics.sh`** records how fast every drive rips.
@@ -273,6 +275,7 @@ discs. How it works and how to install it: [tray/README.md](tray/README.md).
 
 - **`setup.ps1`** has not been run for real, on any PC: not the installation of WSL, usbipd-win and Docker, not the hand-over, not `-Undo`. Its decisions, the
   order of its steps, the dry run and the search for drives are tested with made-up PCs and drives (`tests/setup.ps1`).
+- **Restart of a drive that hangs in Linux:** done once for real, started by a person. That the scripts notice it and ask by themselves is only simulated.
 - **Drives plugged in later:** naming them and starting their ripper is only simulated.
 - **Finished discs in a Windows folder** (`/mnt/c/...`): ours go elsewhere. Every copy is read back and compared there too.
 - **Windows 10** and ARM: not tried; ARM is refused.
