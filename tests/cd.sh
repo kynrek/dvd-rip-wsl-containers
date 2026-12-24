@@ -52,6 +52,7 @@ reset; touch slow; CDHANG=3 go; ok "no progress: hang, tried again" 'grep -q "^c
 reset; touch slow; CDMAX=3 go; ok "too long: failed once, left" 'grep -q "^cdfail CD_00000001 long" calls'; sleep 4; ok "  not again, not ejected" '[ $(wc -l < dockerruns) = 1 ] && [ ! -e ejects ]' 1
 reset; touch srvdown; go; till 'grep -q waits lx.log'; kill -9 $P; rm srvdown; sleep 1; go; ok "watcher restarted: same rip goes on" 'grep -q "^cdejected CD_00000001 ejected" calls && [ $(wc -l < dockerruns) = 1 ]'
 reset; touch srvdown; go; till 'grep -q waits lx.log'; echo '1|1|9000|1:0:0' > $V.toc; echo "BUSY x" > startsay; rm srvdown; ok "disc swapped before the verdict: the other disc is not ejected" 'grep -q "^cdejected CD_00000001 changed" calls && [ ! -e ejects ]'
+reset; echo "DONE INFO KEY1 already ripped as X" > startsay; go; ok "known CD without saved details: read and handed over, then ejected" 'grep -q "^cdinfo KEY1 " calls && [ -s ejects ] && [ ! -e dockerruns ]'
 reset; echo "DONE already" > startsay; go; ok "clean copy exists: ejected" '[ -s ejects ] && [ ! -e dockerruns ]'
 reset; echo "LEFT no offset" > startsay; go; ok "unknown drive offset: left" 'grep -q "left in the drive: no offset" lx.log && [ ! -e ejects ]'
 reset; touch noimage; go; ok "CD image not installed: one message, left" 'grep -q "^alert lxcdimg" calls && [ ! -e ejects ] && [ ! -e n ]'; sleep 3; ok "  one message only" '[ $(grep -c lxcdimg calls) = 1 ]' 1

@@ -60,5 +60,6 @@ reset; go; till '[ -s starts ]'; sleep 2; grep -v lxF map > m2; mv m2 map; ok "d
 reset; go; till '[ -s starts ]'; sleep 2; : > map; ok "all drives drop: massusb, no strike" 'grep -q "^fail DISC_1 massusb .* 0$" calls'
 reset; echo 'sleep 6; '"$good" > scen; go; till '[ -s starts ]'; sleep 1; kill -9 $P; sleep 1; go; ok "watcher killed and restarted: same rip goes on" 'grep -q "^done DISC_1 0 ejected" calls && [ $(wc -l < starts) = 1 ]'
 reset; NEEDGB=999999 go; ok "disk full: held, not ejected, one alert" 'grep -q "^alert lxhold_disk" calls && grep -q "|hold|" st/lxF.now && [ ! -e ejects ] && [ ! -e starts ]'; kill $P
+reset; touch st/nomakemkv; go; ok "MakeMKV not set up: said once, disc left, nothing started" '[ $(grep -c "^alert nomakemkv" calls) = 1 ] && [ ! -e starts ] && [ ! -e ejects ]' 30; touch st/lxF.quit
 echo "== check"; rm -rf out/*; python3 $SRC/tests/mkiso.py out/H "TEST DISC" zero=500:20 > /dev/null; lx/lxcheck.sh $T/$V.iso H; echo "exit $?"; cmp out/H $V.iso && echo patched
 python3 $SRC/tests/mkiso.py out/H "TEST DISC" zero=500:300 > /dev/null; cp out/H z.iso; lx/lxcheck.sh $T/z.iso H; echo "exit $?"; head -c 1100000 $V.iso > short.iso; lx/lxcheck.sh $T/short.iso H; echo "exit $?"; lx/lxcheck.sh - H; echo "exit $?"

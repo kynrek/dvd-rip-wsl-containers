@@ -6,7 +6,7 @@
 # Everything outside the rip itself (names, copies, list of finished discs, alerts) is done by handoff.sh.
 # A disc is ejected only after a rip without errors. The container is detached: a restart of this script picks the running rip up again (st/NAME.run).
 # A drive that is not attached to WSL is left alone; this script then only waits.
-n=$1; X=$(cd "$(dirname "$0")" && pwd); B=${MKVB:-$HOME/dvdrip}; S=$B/st; mkdir -p $S $B/log $B/out $B/checks
+n=$1; X=$(cd "$(dirname "$0")" && pwd); B=${MKVB:-$HOME/dvdrip}; S=$B/st; mkdir -p $S $B/log $B/out $B/checks; [ -f $B/config.env ] && . $B/config.env
 HANG=${HANG:-600}; PAUSE=${PAUSE:-60}; NEEDGB=${NEEDGB:-130}; TICK=${TICK:-5}; CDIMG=${CDIMG:-local/cyanrip:0.9.3.1}; export CDIMG
 exec 9>$S/$n.lock; flock -n 9 || exit 0
 desc=$(awk -F'|' -v n=$n '$2==n{print $3}' $X/drives.tab); now(){ date +%s; }
@@ -28,10 +28,12 @@ hold(){ [ "$held" = "$1" ] || { held=$1; log "HOLD $lab: $2"; R alert "lxhold_$1
 
 rmout(){ # RIP : delete a Blu-ray folder in out/ (its files belong to root, written by the container)
   [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] && [ -d "$B/out/$1" ] || return 0; rm -rf "$B/out/$1" 2>/dev/null; [ -e "$B/out/$1" ] || return 0
-  docker run --rm --network none -v $B/out:/out --entrypoint /bin/rm ${MKVIMG:-jlesage/makemkv:v26.12.3} -rf "/out/$1" >/dev/null 2>&1; [ ! -e "$B/out/$1" ] || log "could not delete $B/out/$1"; }
+  docker run --rm --pull never --network none -v $B/out:/out --entrypoint /bin/rm ${MKVIMG:-jlesage/makemkv:v26.12.3} -rf "/out/$1" >/dev/null 2>&1; [ ! -e "$B/out/$1" ] || log "could not delete $B/out/$1"; }
 
+nomkv(){ # MakeMKV was not set up (install.sh): say so once and leave the disc in the drive
+  [ -e $S/nomakemkv ] || return 1; log "$lab: MakeMKV is not set up, disc left in the drive"; R alert nomakemkv "There is a DVD or Blu-ray in the $desc, but MakeMKV is not set up here. Run install.sh again to add it, then open and close the tray."; settle; seen=left; }
 startbd(){ # $bdl : Blu-ray in the drive (bdfs.py id line)
-  local f c m g model out kind files; IFS='|' read -r _ lab bytes fp files _ kind <<<"$bdl"; [ -n "$lab" ] || { lab="NOLABEL_${fp:0:8}"; bdl="$n|$lab|${bdl#*|*|}"; }; key="$fp|$lab"; [ "$key" = "$last" ] && { seen=left; return; }
+  local f c m g model out kind files; IFS='|' read -r _ lab bytes fp files _ kind <<<"$bdl"; [ -n "$lab" ] || { lab="NOLABEL_${fp:0:8}"; bdl="$n|$lab|${bdl#*|*|}"; }; key="$fp|$lab"; [ "$key" = "$last" ] && { seen=left; return; }; nomkv && return
   g=$((bytes/1000000000 + 1)); f=$(df -BG --output=avail $B | tail -1 | tr -dc 0-9); c=$(df -BG --output=avail ${CDRV:-/mnt/c} | tail -1 | tr -dc 0-9); m=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
   [ $f -ge $((NEEDGB + g)) ] && [ $c -ge $((${NEEDC:-60} + g)) ] || { hold disk "the Blu-ray $lab needs $g GB, the disk for Linux rips has $f GB free (C: $c GB)"; return; }      # its own size on top of what the DVD rips need
   [ $m -ge 400 ] || { hold mem "only $m MB memory left in WSL"; return; }; held=""
@@ -118,7 +120,7 @@ tend(){ # follow the running container to its end, then check and hand over
   pause=$(( $(now) + PAUSE * (c>0?c:1) )); }
 
 startcd(){ # $toc : music CD in the drive (any audio track; data tracks are copied too)
-  local out f c m model rest off ar; lab="Audio CD"; fp=$(cdkey "$toc"); key="$fp|$lab"; [ "$key" = "$last" ] && { seen=left; return; }
+  local out f c m model rest off ar k; lab="Audio CD"; fp=$(cdkey "$toc"); key="$fp|$lab"; [ "$key" = "$last" ] && { seen=left; return; }
   if ! docker image inspect $CDIMG >/dev/null 2>&1; then docker info >/dev/null 2>&1 || { hb nodocker "$lab"; sleep 10; return; }
     log "MUSIC CD: the CD ripper ($CDIMG) is not installed, disc left in the drive"; R alert lxcdimg "There is a music CD in the $desc. The Linux CD ripper is not installed yet; the disc is fine and stays in the drive."; settle; seen=left; return; fi
   f=$(df -BG --output=avail $B | tail -1 | tr -dc 0-9); c=$(df -BG --output=avail ${CDRV:-/mnt/c} | tail -1 | tr -dc 0-9); m=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
@@ -126,6 +128,9 @@ startcd(){ # $toc : music CD in the drive (any audio track; data tracks are copi
   [ $m -ge 400 ] || { hold mem "only $m MB memory left in WSL"; return; }; held=""
   model=$(cat ${SYSB:-/sys/block}/$sr/device/{vendor,model,rev} 2>/dev/null | xargs); out=$(C cdstart $n "$toc" "$model" "$desc")
   case $out in "RN "*) read -r _ rn off <<<"$out";; "BUSY "*) hb waiting "$lab"; sleep 30; return;;
+    "DONE INFO "*) read -r _ _ k rest <<<"$out"; hb reading "$lab"      # clean rip from before the disc's details were saved: read them now
+      if timeout 45 python3 -I $X/cdinfo.py /dev/$sr > $S/$n.cdinfo 2>/dev/null && [ -s $S/$n.cdinfo ]; then out=$(C cdinfo "$k" "$S/$n.cdinfo"); else out="not readable"; fi; rm -f $S/$n.cdinfo
+      doeject $sr; log "$lab: $rest; disc details: ${out:-no answer from handoff.sh}, ejected"; settle; seen=left; return;;
     "DONE "*) doeject $sr; log "$lab: ${out#DONE }, ejected"; settle; seen=left; return;; "LEFT "*) log "$lab left in the drive: ${out#LEFT }"; settle; seen=left; return;;
     *) hb noserver "$lab"; [ "$cdsaid" = "$out" ] || log "music CD waits: ${out:-no answer from handoff.sh}"; cdsaid=$out; sleep 30; return;; esac
   cdsaid=""; mkdir -p $B/cdout; rm -rf "$B/cdout/$rn" "$B/cdout/$rn".*; echo "$rn|cd|$lab|0|$fp|$sr|$bus|$(now)" > $S/$n.run; docker rm -f mkv_$n >/dev/null 2>&1; log "START $rn ($lab, $sr, read offset $off)"
@@ -188,6 +193,7 @@ while :; do
     case $pr in *bd=no*sense=*/30/*) say="The disc in the $desc is of a kind this drive cannot read, most likely a Blu-ray. This drive reads only DVDs and CDs: use a Blu-ray drive.";;
       *bd=no*) say="The disc in the $desc cannot be read as a DVD or a music CD (${fp:-no answer}). If it is a Blu-ray: this drive reads only DVDs and CDs, use a Blu-ray drive. Otherwise it may be badly scratched. It is left in the drive.";;
       *) say="The disc in the $desc cannot be read as a DVD, a Blu-ray or a music CD (${fp:-no answer}). It may be badly scratched. It is left in the drive.";; esac; R alert "lxunread_$n" "$say"; settle; seen=left; continue; fi
+  nomkv && continue
   f=$(df -BG --output=avail $B | tail -1 | tr -dc 0-9); c=$(df -BG --output=avail ${CDRV:-/mnt/c} | tail -1 | tr -dc 0-9); m=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
   [ $f -ge $NEEDGB ] && [ $c -ge ${NEEDC:-60} ] || { hold disk "the disk for Linux rips has $f GB free (C: $c GB)"; continue; }
   [ $m -ge 400 ] || { hold mem "only $m MB memory left in WSL"; continue; }; held=""

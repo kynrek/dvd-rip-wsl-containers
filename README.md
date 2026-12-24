@@ -10,6 +10,29 @@ Each USB optical drive is handed from Windows to WSL 2 and gets its own containe
 
 Only rip discs you own, and check what the law allows where you live.
 
+## Install in one go
+
+You need Windows 11 on a 64-bit Intel or AMD PC, **USB** optical drives, and your own MakeMKV key for DVDs and Blu-rays (music CDs work without it).
+
+1. On GitHub: **Code**, **Download ZIP**. Unpack it, for example to `C:\dvd-rip`.
+2. Open PowerShell as your normal user, go to that folder, and look first. This changes nothing:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -WhatIf
+```
+
+3. Set it up:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
+
+It lists your optical drives by name and asks which ones to hand over. It asks before it installs anything, and says what each administrator prompt is for.
+If Windows has to restart, run the same command again: it goes on from there. At the end it shows which drives are ready. Then put discs in.
+
+> **Nobody has run this installer on a clean PC yet.** Its steps are tested with made-up PCs and drives only. The parts it installs are the ones we use,
+> apart from the [changes for this public version](#not-tested). If a step stops, please open an issue.
+
 ## New on 2026-12-23
 
 - **Data tracks of audio CDs are copied**, one to one, next to the songs. Before, they were dropped. A CD with a data track no longer hangs at the last song.
@@ -18,7 +41,10 @@ Only rip discs you own, and check what the law allows where you live.
 - **Drives are recognised by their own ID**, not by their USB port. You can move them, and Windows can renumber its ports.
 - **A drive that comes back is attached within seconds**, and all drives at the same time. After a full restart, 16 idle drives were all in Linux after 16
   seconds; one after another it took over a minute. Drives shared by force with usbipd count too.
-- **Optional Windows tray app** that keeps Windows out of the drives, in [tray/](tray/README.md).
+- **One installer for everything**, `setup.ps1`: finds the drives, sets up Linux, hands the drives over, installs the tray app.
+- **New drives need no setup.** Plug one in: it is named, handed over and gets its ripper by itself.
+- **`lxmetrics.sh`** records how fast every drive rips.
+- **Windows tray app** that keeps Windows out of the drives, in [tray/](tray/README.md).
 
 Updating: see [Update](#update). What has not been tried on real discs yet: see [Not tested](#not-tested).
 
@@ -85,7 +111,7 @@ Besides speed, a container per drive means that one hung drive or one crash does
 - More needs your own WSL kernel with a higher `CONFIG_USBIP_VHCI_HC_PORTS` or `CONFIG_USBIP_VHCI_NR_HCS`. We have not tried that.
 - **Read the next section before using many drives.**
 
-Internal SATA drives cannot be handed over. Put them on a USB adapter.
+**Internal SATA drives cannot be handed over**: usbipd works for USB devices only. An internal drive in a USB enclosure or on a USB adapter works.
 
 ## usbipd-win 5.3.0 crashes under this load
 
@@ -97,50 +123,78 @@ If the [releases page](https://github.com/dorssel/usbipd-win/releases) has somet
 fix: Actions, "Build", a run on `master` after 2026-11-19, artifact `usbipd-win_..._x64.msi` (you must be signed in to GitHub). Those are
 unsigned test builds. We use 5.3.1 from the run of 2026-12-19.
 
-## Install
+## What the installer does
 
-You need Windows 11, USB optical drives, and a MakeMKV key for DVDs and Blu-rays. Plan 130 GB of free space inside WSL: below that, new rips wait
-(`NEEDGB` in `lxwatch.sh`). A Blu-ray needs its own size on top.
+| Step | What happens | Asks first |
+|---|---|---|
+| 1. This PC | Checks Windows, processor, virtualisation, free space | |
+| 2. Drives | Lists every optical drive by name. Internal and virtual ones are listed as not usable | Which drives to hand over |
+| 3. WSL | Installs WSL with Ubuntu if missing, makes your Linux user | Yes, administrator |
+| 4. usbipd-win | Installs it with winget if missing | Yes, administrator |
+| 5. Keep running | Adds two lines to `.wslconfig` (a copy is kept), so that Windows does not stop Linux | Yes |
+| 6. Linux | `install.sh`: Docker and small tools, the scripts in `~/dvdrip`, MakeMKV, the music CD image | Yes, for the programs and separately for MakeMKV |
+| 7. Hand over | Builds the tray app, installs it with the lock-out, drives go to Linux | Administrator |
 
-**1. Hand the drives to Linux.** In PowerShell **as administrator**, from a copy of this repo:
+- `-Check` shows the drives and what works. `-NoTray` leaves the tray app out. `-Output D:\Rips` sets the folder for finished discs, else you are asked.
+- `-Yes` answers yes to everything, **also to handing over all USB optical drives**, but not to MakeMKV's licence. That is `-AcceptMakeMKV`.
+- Linux asks for your Linux password a few times (`sudo`).
+- Plan 130 GB of free space for many drives. New rips wait while drive C: has less than 60 GB free. Change `NEEDC` and `NEEDGB` in `~/dvdrip/config.env`.
+
+### MakeMKV and your key
+
+MakeMKV is not in this repo. It has its own licence. Program and licence: [makemkv.com](https://www.makemkv.com). Questions and keys:
+[forum.makemkv.com](https://forum.makemkv.com). The scripts run it from [jlesage/makemkv](https://hub.docker.com/r/jlesage/makemkv), a container image that
+somebody else makes. It is downloaded only after you say yes. If you say no, music CDs work and DVDs stay in their drives.
+
+You type the key when asked (it is not shown), or give a text file: `-KeyFile C:\key.txt`. It is stored in
+`~/dvdrip/homes/template/.MakeMKV/settings.conf`, readable only for you, and copied into one folder per drive. It is never on a command line, in a log or in git.
+
+### Drives you plug in later
+
+**With the tray app nothing has to be edited or clicked.** The lock-out service shares a new USB optical drive, Linux takes it (it looks for new ones every 30
+seconds), names it after its model and starts its ripper. If you turned the lock-out off, tick the drive in the tray app and press
+**Send to Linux and lock Windows out**. With `-NoTray`, run `setup.ps1` again.
+
+You do not want that for a drive? Tick it in the tray app and press **Give to Windows**. It stays there.
+
+For audio CDs, a new drive *model* needs its AccurateRip read offset once: see [Audio CDs](#audio-cds). You get an alert when it is missing.
+
+### Undo
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -Install
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Undo
 ```
 
-This installs WSL (Ubuntu) and usbipd-win if they are missing, and shares every USB optical drive. If it installed WSL, restart Windows, start
-"Ubuntu" once to make your user, and run it again. Close MakeMKV in Windows first: it holds all drives open. `-Check` only looks.
+This stops the rippers, removes the lock-out and the tray app, and gives all optical drives back to Windows. It names discs that are still being ripped and asks
+before it breaks them off. It keeps everything you may want to keep. To remove that too:
 
-Sharing is needed once per drive and USB port. From then on Linux takes the drives by itself, also after a restart or replug. Windows no longer
-sees a drive while Linux has it. Share only drives: Linux takes every storage device that usbipd shares. A device that turns out to be a disk is let go again.
+| What | How |
+|---|---|
+| Scripts, settings and MakeMKV key. **Unfinished rips in it too, and finished discs if you kept them there** | in Linux: `rm -rf ~/dvdrip` and `rm ~/.config/systemd/user/dvdrip*` |
+| Container images | in Linux: `docker image rm local/cyanrip:0.9.3.1 jlesage/makemkv:v26.12.3` |
+| usbipd-win | Windows Settings, Apps |
+| "Keep running" | delete `vmIdleTimeout` and `instanceIdleTimeout` in `%USERPROFILE%\.wslconfig` |
+| The log of the lock-out | `C:\Program Files\OpticalToLinux` |
+| Ubuntu itself, **with every file in it** | `wsl --unregister Ubuntu` |
 
-**2. Set up Linux.** In Ubuntu, from a clone made inside WSL (not under `/mnt/c`):
+### By hand
+
+The Linux half also works alone, from a clone inside WSL: `./install.sh` (`./install.sh --help` lists its options). It needs drives that are shared with
+usbipd: `usbipd bind --busid 5-1` as administrator. Share only drives: Linux takes every storage device that usbipd shares. A device that turns out to be a
+disk is let go again. The drives go to the default WSL distribution. Docker Desktop's own Docker has not been tried.
+
+### Speed of every drive
 
 ```bash
-git clone https://github.com/kynrek/dvd-rip-wsl-containers
-cd dvd-rip-wsl-containers
-./install.sh
+~/dvdrip/lx/lxmetrics.sh
 ```
 
-It installs Docker and a few tools, asks for your MakeMKV key (or takes `--key-file FILE`), builds the CD image, attaches the drives, and starts one
-watcher per drive. You can run it again any time; it keeps your settings and adds new drives.
-
-**3. Optional:** set where finished discs go, and a command for alerts, in `~/dvdrip/config.env`.
-
-**4. Keep WSL running.** Windows can shut WSL down when no window is open. Put this in `%USERPROFILE%\.wslconfig`, then run `wsl --shutdown` once:
-
-```ini
-[wsl2]
-vmIdleTimeout=-1
-[general]
-instanceIdleTimeout=-1
-```
-
-Put discs in. `~/dvdrip/lx/status.sh` shows what every drive is doing.
+Writes one line per drive every 10 seconds to `~/dvdrip/metrics/`, and ends when nothing has ripped for 3 minutes: time, drive, state, disc, size in MB,
+progress, MB/s written to the disk, load, free memory, discs being ripped. The progress is 0 to 1 for DVDs and the track number for music CDs.
 
 ### Update
 
-When no drive is ripping: `git pull`, `./install.sh`, then `systemctl --user restart 'dvdrip@*' dvdrip-attach.timer`. A drive list from before
+When no drive is ripping: get the new version and run `setup.ps1` again, then in Linux `systemctl --user restart 'dvdrip@*'`. Your settings stay. A drive list from before
 2026-12-23 holds port numbers. `install.sh` turns them into drive IDs for every drive that is attached at that moment, so attach them all first.
 
 ## Where things end up
@@ -151,6 +205,8 @@ When no drive is ripping: `git pull`, `./install.sh`, then `systemctl --user res
 | Blu-ray | `~/dvdrip/bluray/NAME.iso` or a `BDMV` folder | `BDDEST`, `BD_FORMAT` |
 | Audio CD | `~/dvdrip/music/ARTIST - ALBUM [ID]` with FLAC, data tracks (`.bin`), cue sheet, log, `disc-info.json` and `rip.json` | `CDDEST`, `CD_MODE` |
 | Audio CD that is not clean | `~/dvdrip/notclean` | |
+
+The installer sets `DEST`, `BDDEST` and `CDDEST` to `DVD`, `Blu-ray` and `Music` in the folder you choose (Enter = `Videos\Rips` in Windows).
 
 Every copy is read back and compared by MD5 before the original is deleted. Results are in `~/dvdrip/results.log`, details per drive in `~/dvdrip/lx.log`.
 
@@ -194,16 +250,18 @@ Many CDs have a second session with files or video. It is copied like this:
 
 ### What is saved about the disc
 
-`cdinfo.py` asks the drive before the rip starts, for at most 75 seconds, and never stops a rip. `disc-info.json` holds: drive model and firmware (no
+`cdinfo.py` asks the drive before the rip starts, for at most 75 seconds, and never stops a rip. Song codes and gaps get 12 seconds of that, so that
+the rip starts soon; what was not asked in time is named in the file. `disc-info.json` holds: drive model and firmware (no
 serial number), table of contents, all sessions with the raw lead-in entries, whether it is a pressed disc or a CD-R, CD-Text, barcode, and per track the
 ISRC, flags and the gap before the song. The drive's raw answers are kept as hex next to the explanation.
+A CD that you ripped before this existed: put it in again, the file is added to its album folder and the tray opens.
 
 ### Blu-rays
 
 MakeMKV must support your drive (see the LibreDrive section of the MakeMKV forum). The copy is checked against the disc's own file list, every
 playlist entry must have its clip, and every video packet must be intact.
 
-## Tray app for Windows (optional)
+## Tray app for Windows
 
 ![The window: one row per drive with lock, place, disc and a Restart button](tray/window.png)
 
@@ -212,6 +270,12 @@ Linux or gives them to Windows, and restarts one drive or the whole USB sharing.
 discs. How it works and how to install it: [tray/README.md](tray/README.md).
 
 ## Not tested
+
+- **`setup.ps1`** has not been run for real, on any PC: not the installation of WSL, usbipd-win and Docker, not the hand-over, not `-Undo`. Its decisions, the
+  order of its steps, the dry run and the search for drives are tested with made-up PCs and drives (`tests/setup.ps1`).
+- **Drives plugged in later:** naming them and starting their ripper is only simulated.
+- **Finished discs in a Windows folder** (`/mnt/c/...`): ours go elsewhere. Every copy is read back and compared there too.
+- **Windows 10** and ARM: not tried; ARM is refused.
 
 These parts pass the simulated tests in `tests/`, or are only written, and have **not** been run for real:
 
@@ -232,7 +296,7 @@ These parts pass the simulated tests in `tests/`, or are only written, and have 
 - Rip again without opening the tray: `touch ~/dvdrip/st/drive1.poke`. To rip a finished disc again, delete its line in `~/dvdrip/ripped.txt`.
 - Leave one port to Windows: `touch ~/dvdrip/noattach_5-1` (the number from `usbipd list`).
 - Pause everything: `touch ~/dvdrip/STOP`. Running rips finish first. Delete the file to go on.
-- **Give the drives back to Windows:** `touch ~/dvdrip/noattach`, wait for the rips to end, then run `setup-windows.ps1 -Undo` as administrator.
+- **Give the drives back to Windows:** `touch ~/dvdrip/noattach`, wait for the rips to end, then run `setup.ps1 -Undo`.
 - MakeMKV's container has network access, because MakeMKV downloads its own data files. `MKVNET=none` turns that off.
 - Some copy-protected DVDs open but fail with `Backup failed` when copying starts. We have no solution for those.
 
@@ -272,8 +336,8 @@ pnputil /restart-device "USB\VID_80EE&PID_CAFE\..."
 
 | File | Purpose |
 |---|---|
-| `setup-windows.ps1` | Windows: shares the drives, checks versions, gives them back |
-| `install.sh` | Linux: installs, attaches the drives, starts the watchers |
+| `setup.ps1` | **Start here.** Windows: sets up everything, checks it, undoes it |
+| `install.sh` | The Linux half: programs, images, drives, rippers |
 | `status.sh` | One line per drive |
 | `lxwatch.sh` | One drive: wait, rip, check, eject, retry |
 | `handoff.sh` | Names, copies, list of finished discs, alerts. **Change this one to fit your own setup** |
@@ -285,11 +349,14 @@ pnputil /restart-device "USB\VID_80EE&PID_CAFE\..."
 | `bdfs.py` | Reads the Blu-ray file system, checks the rip and the finished image |
 | `linid.py`, `lxcheck.sh`, `vobcheck.py`, `linreread.py`, `protdetect.py` | DVD fingerprint, unread sectors, reading them again, telling damage from copy protection |
 | `lxattach.sh`, `lxmap.sh`, `lxid.py`, `speed.py` | Attach drives that dropped out, find `srN` by drive ID, read that ID, drive speed |
+| `lxnew.sh` | Names a new drive and starts its ripper |
+| `lxundo.sh` | Stops the rippers, for `setup.ps1 -Undo` |
+| `lxmetrics.sh` | Records the speed of every drive |
 | `lxstat.sh` | State of every drive for programs |
 | `tray/` | Windows tray app and lock-out, with its own tests |
-| `tests/run.sh` | Tests with simulated drives, about 3 minutes |
+| `tests/run.sh`, `tests/setup.ps1` | Tests with simulated drives, about 3 minutes; tests of the installer, in Windows |
 
-`lxwatch.sh`, `cdjob.sh`, `bdfs.py` and the DVD checks are what we run every day. `install.sh`, `setup-windows.ps1`, `handoff.sh` and `cdcheck.py`
+`lxwatch.sh`, `cdjob.sh`, `bdfs.py` and the DVD checks are what we run every day. `install.sh`, `setup.ps1`, `handoff.sh` and `cdcheck.py`
 replace our own server parts. They pass the tests here but have not yet been through a full install on another PC.
 
 ### Building the C programs

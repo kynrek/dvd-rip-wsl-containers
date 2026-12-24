@@ -5,8 +5,9 @@
 #          ripped RN | done RN CHECKEXIT ejected|left CHECKTEXT | fail RN KIND WHY TRY
 # Blu-ray  bdstart (as start) | bdfinish RN CHECKTEXT -> "CLEAN text" (copied and read back) | "COPYFAIL text" | "WAIT text" (ask again)
 #          bdejected RN ejected|left|changed|readerrors | bdfail RN KIND WHY TRY
-# Music CD cdstart NAME TOC MODEL DESC -> "RN name OFFSET[ once|twice ARID]" | "DONE text" | "BUSY text" | "LEFT text" (cannot be ripped here) | "WAIT text"
+# Music CD cdstart NAME TOC MODEL DESC -> "RN name OFFSET[ once|twice ARID]" | "DONE text" | "DONE INFO KEY text" (known, but disc-info.json is missing) | "BUSY text" | "LEFT text" (cannot be ripped here) | "WAIT text"
 #          cdfinish RN -> "CLEAN text" | "NOTCLEAN text" | "COPYFAIL text" | "FAILED text" / "RETRY text" (rip again) | "WAIT text"
+#          cdinfo KEY FILE -> text : puts disc-info.json into the album folder of a CD that was ripped before
 #          cdejected RN ejected|left|changed | cdfail RN KIND WHY TRY
 # All      alert KEY TEXT | winbusy -> "OK" when MakeMKV is not running in Windows
 X=$(cd "$(dirname "$0")" && pwd); B=${MKVB:-$HOME/dvdrip}; [ -f $B/config.env ] && . $B/config.env
@@ -71,7 +72,8 @@ case $c in
   bdejected) case $2 in ejected) log "EJECTED $1";; readerrors) alert "kept_$1" "$1 is complete, but the disc gave read errors twice. It is still in the drive.";; *) log "KEPT $1: clean and copied, disc still in the drive ($2)";; esac; rm -f $B/st/res_$1;;
 
   cdstart) toc=$2 model=$3; read -r key cddb arid na nd < <(python3 -I $X/cdcheck.py ids "$toc") || { echo "LEFT its table of contents makes no sense"; exit 0; }
-    old=$(known "$key"); [ -n "$old" ] && { echo "DONE already ripped as $old"; exit 0; }
+    old=$(known "$key")
+    [ -n "$old" ] && { [ -d "$CDDEST/$old" ] && [ ! -e "$CDDEST/$old/disc-info.json" ] && echo "DONE INFO $key already ripped as $old" || echo "DONE already ripped as $old"; exit 0; }
     off=$(offset "$model"); [ -n "$off" ] || { alert "offset_$1" "A music CD is in $4, but the AccurateRip read offset of '$model' is not known. Look it up at accuraterip.com/driveoffsets.htm and add it to $B/offsets.txt"; echo "LEFT no read offset known for '$model'"; exit 0; }
     exec 6>$B/st/name.lock; flock 6; old=$(grep -lxF "$key" $F/* 2>/dev/null | head -1); old=${old##*/}
     if [ -n "$old" ]; then [ "$(cat $B/st/owner_$old 2>/dev/null)" = "$1" ] && rm -f $F/$old || { echo "BUSY the same CD is being ripped ($old)"; exit 0; }; fi
@@ -92,11 +94,13 @@ case $c in
     retry) ans "RETRY $why";; failed) ans "FAILED $why";;
     *) mkdir -p $B/notclean; rm -rf $B/notclean/$rn; cp -r $o/$rn $B/notclean/$rn; cp $o/$rn.json $o/$rn.out $B/notclean/$rn/; rm -f $F/$rn $B/st/{owner,ar}_$rn; log "NOT CLEAN $rn: $why; files in $B/notclean/$rn, disc left in the drive"
       alert "bad_$rn" "A music CD is not a clean rip: $why. The disc is still in the drive."; ans "NOTCLEAN $why";; esac;;
+  cdinfo) old=$(known "$1"); d=$CDDEST/$old; [ -n "$old" ] && [ -d "$d" ] || { echo "album folder not found"; exit 0; }; [ -e "$d/disc-info.json" ] && { echo "already there"; exit 0; }
+    python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$2" 2>/dev/null && cp "$2" "$d/.disc-info.new" && mv "$d/.disc-info.new" "$d/disc-info.json" && echo "saved" || echo "could not be saved";;
   cdejected) log "$([ "$2" = ejected ] && echo EJECTED || echo "KEPT ($2)") $1"; rm -f $B/st/res_$1;;
   cdfail) rm -f $B/st/{res,ar}_$1; [ "$2" = long ] && alert "long_$1" "The music CD $1 could not be read in time: $3. Clean it or try another drive."; failed "$@";;
 
   alert) alert "$1" "$2";;
   winbusy) p=$(cd ${CDRV:-/mnt/c} && timeout 15 /mnt/c/Windows/System32/tasklist.exe /FI "IMAGENAME eq makemkvcon64.exe" </dev/null 2>/dev/null | tr -d '\r'); q=$(cd ${CDRV:-/mnt/c} && timeout 15 /mnt/c/Windows/System32/tasklist.exe /FI "IMAGENAME eq makemkv.exe" </dev/null 2>/dev/null | tr -d '\r')
     [ -n "$p" ] && ! grep -qi 'makemkv.*exe ' <<<"$p$q" && echo OK || echo "BUSY MakeMKV is running in Windows";;
-  *) sed -n 2,13p "$0"; exit 1;;
+  *) sed -n 2,14p "$0"; exit 1;;
 esac; exit 0

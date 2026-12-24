@@ -5,8 +5,8 @@ Read README.md first. Work through the steps in order and check each one before 
 
 ## Rules
 
-- **Never show the MakeMKV key**: not in replies, logs, command lines or git. Let the user put it in a text file and pass `--key-file`, or let them run
-  `install.sh` themselves and type it.
+- **Never show the MakeMKV key**: not in replies, logs, command lines or git. Let the user put it in a text file and pass `-KeyFile`, or let them type it
+  when `setup.ps1` asks.
 - Ask the user before installing software, restarting Windows, running `wsl --shutdown` (it stops everything in WSL), or using an unsigned usbipd build.
 - Steps marked **admin** need an administrator PowerShell. If you do not have one, give the user the exact command.
 - Never delete rips, `ripped.txt` or `st/` to "fix" something. A disc that stays in its drive is the normal answer to a problem, not a fault.
@@ -16,35 +16,28 @@ Read README.md first. Work through the steps in order and check each one before 
 ## 1. Look (changes nothing)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -Check
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Check
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -WhatIf
 ```
 
-It lists the optical drives, the usbipd version and what is missing. Tell the user when:
+The first lists the drives and what works already, the second every step it would take. Tell the user when:
+- a drive is internal (SATA): it cannot be used
 - there are more than 8 USB 2 or 8 USB 3 drives (they will not all attach)
 - usbipd-win is 5.3.0 or older and there will be many drives (README, "usbipd-win 5.3.0")
-- a drive is "not on USB" (it cannot be used)
 
-## 2. Windows side (admin)
+## 2. Set up
+
+Let the user run it, in a window they can type in. It asks questions, Windows shows administrator prompts, and Linux asks for passwords:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -Install
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-If WSL was missing: the user restarts Windows, starts Ubuntu once to make a user, and you run it again. Check: `usbipd list` shows every optical drive as
-`Shared`. If `usbipd` is not found, use `"C:\Program Files\usbipd-win\usbipd.exe"`.
+**Do not use `-Yes` or `-AcceptMakeMKV` on your own.** `-Yes` hands over every USB optical drive, and Windows cannot use them afterwards. Read the list of drives
+to the user and ask first; accepting MakeMKV's licence is the user's decision too. If it says to restart Windows, the user restarts and runs the same command again.
+When the Linux part stops with a line starting `STOP:`, do what the line says and run it again; it is safe to repeat.
 
-## 3. Linux side
-
-Clone inside WSL, not under `/mnt/c`. Then:
-
-```bash
-./install.sh --key-file /path/to/key.txt
-```
-
-`sudo` may ask for the user's password. If the script stops with a line starting `STOP:`, do what the line says and run it again; it is safe to repeat.
-`--no-start` prepares everything without starting the watchers.
-
-Check:
+## 3. Check
 
 ```bash
 ~/dvdrip/lx/status.sh                               # every drive: attached (srN) and "open", "empty" or "notready"
@@ -84,5 +77,5 @@ Failure kinds in `lx.log`: `read` = the disc in that drive. `usb`, `massusb`, `h
 ## Changing the code
 
 - `handoff.sh` is the place to connect another library, database or alert system. Its header describes every command and answer.
-- Run `tests/run.sh` after every change. It uses simulated drives and needs no key.
+- Run `tests/run.sh` in Linux and `tests/setup.ps1` in Windows after every change. They use simulated drives and need no key.
 - `~/dvdrip/lx` is a copy: run `install.sh` again to install a change. Containers that are ripping go on, and the watchers pick them up.

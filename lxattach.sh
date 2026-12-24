@@ -3,10 +3,13 @@
 # Needs no admin rights: the drives are already bound. Only storage devices are taken. A device that shows a disk and no optical drive (a disk dock in an old
 # drive's port) is let go again and written to the file "not-optical": it is not attached while it is listed there and still shared.
 # A MakeMKV running in Windows holds every drive open and blocks attaching, so nothing is attached while MakeMKV is open in Windows.
+# A drive that is not in drives.tab yet is added there and gets its ripper (lxnew.sh). When all known drives are here, usbipd is asked for new ones every 30 s.
 # Leave drives to Windows: touch ~/dvdrip/noattach (all) or noattach_BUSID (one port, for example noattach_5-1), or the tray app (tray/, its wish file is read here).
 X=$(cd "$(dirname "$0")" && pwd); B=${MKVB:-$HOME/dvdrip}; U=${USBIPD:-/mnt/c/Program Files/usbipd-win/usbipd.exe}; [ -e $B/noattach ] && exit 0
 O=/mnt/c/ProgramData/OpticalToLinux; W=${WISH:-$O/wish.txt}; NO=${NOTOPT:-$([ -d $O ] && echo $O/not-optical || echo $B/st/not-optical)}; V=${VHCI:-/sys/devices/platform/vhci_hcd.0/status}; D=${USBDEV:-/sys/bus/usb/devices}
-n=$($X/lxmap.sh | wc -l); [ $n -ge $(wc -l < $X/drives.tab) ] && [ ! -s "$NO" ] && exit 0   # all there
+map=$($X/lxmap.sh); n=$(grep -c . <<<"$map"); t=$(grep -c . $X/drives.tab 2>/dev/null); L=$B/st/looked; mkdir -p $B/st
+grep -qE '^lx[0-9]+-[0-9]+ ' <<<"$map" && [ -z "$NOSTART" ] && $X/lxnew.sh >/dev/null 2>&1
+[ $n -ge ${t:-0} ] && [ ! -s "$NO" ] && [ $(( $(date +%s) - $(stat -c %Y $L 2>/dev/null || echo 0) )) -lt ${LOOK:-30} ] && exit 0; touch $L   # all there, and looked for new ones just now
 cd ${CDRV:-/mnt/c}; j=$(timeout 20 "$U" state </dev/null 2>/dev/null) || exit 0
 say(){ echo "$(date '+%m-%d %T') lxattach $*" >> $B/lx.log; }
 
@@ -44,4 +47,5 @@ for i in $(seq ${TRIES:-15}); do left=""      # a drive needs a few seconds to s
       echo $bus >> "$NO"; say "NOT OPTICAL $bus: detached, Windows gets it back"; timeout 20 "$U" detach --busid $bus </dev/null >/dev/null 2>&1;; esac; done
   new=$left; [ -n "$new" ] || break; sleep ${WAIT:-1}; done
 [ -z "$new" ] || say "no drive seen yet on$new (left attached)"
+$X/lxmap.sh | grep -qE '^lx[0-9]+-[0-9]+ ' && [ -z "$NOSTART" ] && $X/lxnew.sh >/dev/null 2>&1
 exit 0

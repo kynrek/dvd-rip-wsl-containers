@@ -3,3 +3,7 @@ settings.conf
 __pycache__/
 *.iso
 *.exe
+/drives.tab
+*.key
+*[Mm]ake[Mm][Kk][Vv]*.txt
+*.log

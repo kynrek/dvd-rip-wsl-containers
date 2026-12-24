@@ -77,17 +77,18 @@ def disc(dev):
             if b[0] & 15 == 1: return bcd(b[1]), bcd(b[2])
             l += 1      # this sector carries the barcode or song code instead of the position
         return None
-    tracks = []; end = time.time() + 40
+    tracks = []; end = time.time() + 12      # the rip waits for this
     for t in range(first, last + 1):
         c, l = tr[t]; n = tr[t + 1][1] if t < last else lead
         d = {'track': t, 'kind': 'data' if c & 4 else 'audio', 'control': c, 'pre_emphasis': bool(c & 1) and not c & 4, 'copy_permitted': bool(c & 2), 'four_channel': bool(c & 8) and not c & 4, 'start_lba': l, 'start_msf': msf(l), 'sectors_to_next': n - l}
         try:
-            b = sub(3, t)
+            b = sub(3, t) if time.time() < end else None
             if b and not c & 4: d['isrc'] = b[9:21].decode('latin-1').strip('\0 ')
         except OSError as e: err[f'isrc {t}'] = str(e)
         try: b = cmd(fd, [0x52, 1, 0, 0, 0, t, 0, 0, 36, 0], 36); d['track_information'] = {'session': b[3] | (b[33] << 8 if len(b) > 33 else 0), 'data_mode': b[6] & 15, 'size': s32(b, 24), 'raw': b.hex()}
         except OSError as e: err[f'track information {t}'] = str(e)
-        if time.time() < end and not c & 4:      # the gap before the song (index 00): from its Q channel, found by halving
+        if time.time() >= end: err['time'] = 'song codes and gaps not asked for every track: time was up'
+        elif not c & 4:      # the gap before the song (index 00): from its Q channel, found by halving
             try:
                 if t == first: d['pregap_sectors'] = l; d['pregap_note'] = 'hidden audio may be in it' if l > 150 else ''      # after the standard 2 seconds
                 elif not tr[t - 1][0] & 4:
@@ -95,7 +96,12 @@ def disc(dev):
                     if a is None: d['pregap_sectors'] = None
                     elif a[0] != t: d['pregap_sectors'] = 0
                     else:
-                        lo, hi = tr[t - 1][1], l - 4      # lo: still the song before
+                        lo, hi = tr[t - 1][1], l - 4      # lo: still the song before. Gaps are short: step back 2 s, 4 s, 8 s ... first, so the drive does not seek far
+                        w = 150
+                        while l - w > lo:
+                            a = qat(l - w)
+                            if a and a[0] == t: hi = l - w; w *= 2
+                            else: lo = l - w; break
                         while hi - lo > 1:
                             m = (lo + hi) // 2; a = qat(m)
                             if a and a[0] == t: hi = m

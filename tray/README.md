@@ -41,8 +41,9 @@ A full restart can leave drives hanging in the USB sharing: usbipd does not list
 
 ## Install
 
-First set up the drives as in the [main README](../README.md): usbipd-win and `~/dvdrip` in WSL must be there. Build the app with the C# compiler that is
-part of Windows. No binaries are in this repo.
+`setup.ps1` in the main folder does all of this, and asks first which drives you want to hand over. By hand: usbipd-win and `~/dvdrip` in WSL must be there.
+**Installed by hand, the lock-out takes every USB optical drive of the PC at once.** Build the app with the C# compiler that is part of Windows. No binaries
+are in this repo.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
