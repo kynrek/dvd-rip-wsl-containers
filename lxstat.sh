@@ -1,5 +1,5 @@
 #!/bin/bash
-# lxstat.sh : what every drive is doing, for programs. For people: status.sh. Changes nothing.
+# lxstat.sh : what every drive is doing, for programs (the Windows tray app reads it). For people: status.sh. Changes nothing.
 # HOST free_GB mem_MB docker(1/0) stopped(1/0)
 # DRV|name|sr or -|watcher unit|heartbeat age s|state|label|rip|description
 X=$(cd "$(dirname "$0")" && pwd); B=${MKVB:-$HOME/dvdrip}; S=$B/st; now=$(date +%s); export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}

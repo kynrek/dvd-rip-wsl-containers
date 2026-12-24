@@ -17,6 +17,7 @@ Only rip discs you own, and check what the law allows where you live.
 - **Faster audio CDs:** a disc that AccurateRip knows is first read at full speed. MusicBrainz is asked once, and the disc never waits for it.
 - **Drives are recognised by their own ID**, not by their USB port. You can move them, and Windows can renumber its ports.
 - **A drive that comes back is attached within seconds.** It was a minute. Drives shared by force with usbipd count too.
+- **Optional Windows tray app** that keeps Windows out of the drives, in [tray/](tray/README.md).
 
 Updating: see [Update](#update). What has not been tried on real discs yet: see [Not tested](#not-tested).
 
@@ -201,6 +202,14 @@ ISRC, flags and the gap before the song. The drive's raw answers are kept as hex
 MakeMKV must support your drive (see the LibreDrive section of the MakeMKV forum). The copy is checked against the disc's own file list, every
 playlist entry must have its clip, and every video packet must be intact.
 
+## Tray app for Windows (optional)
+
+![The window: one row per drive with lock, place, disc and a Restart button](tray/window.png)
+
+Windows and programs in Windows can grab a drive the moment it connects. The tray app shows whether Windows is locked out of each drive, sends drives to
+Linux or gives them to Windows, and restarts one drive or the whole USB sharing. It warns before it breaks off a rip. The picture shows made-up drives and
+discs. How it works and how to install it: [tray/README.md](tray/README.md).
+
 ## Not tested
 
 These parts pass the simulated tests in `tests/`, or are only written, and have **not** been run for real:
@@ -211,6 +220,7 @@ These parts pass the simulated tests in `tests/`, or are only written, and have 
 - **This public version of the CD scripts:** the same steps as ours, but put together differently (programs built into the image, `cdcheck.py` instead of
   our database). It has not ripped a real disc.
 - **A disk in an old drive's port** being let go again: only simulated.
+- **Tray app:** see the list in [tray/README.md](tray/README.md#not-tested).
 
 ## Good to know
 
@@ -240,7 +250,10 @@ These parts pass the simulated tests in `tests/`, or are only written, and have 
 
 `Restart-Service usbipd` (as administrator) breaks off every running rip, so do it when nothing is ripping. It is also not harmless: on 2026-12-23 one such
 restart left 8 of our 16 drives stuck. Windows then shows a "VBoxUSB" device on the drive's port, and `usbipd list` does not show the drive. Restarting only
-that device freed 7 of the 8. As administrator, find the `VID_80EE&PID_CAFE` device of the stuck
+that device freed 7 of the 8, and a second full restart freed the last one. After that restart the service did not start by itself: check it with
+`Get-Service usbipd` and start it again if needed. The [tray app](tray/README.md) is made to do these repairs for you.
+
+By hand, as administrator, find the `VID_80EE&PID_CAFE` device of the stuck
 drive with the first command. Drives that work in Linux have such a device too, so compare its last part with what `usbipd state` lists:
 
 ```powershell
@@ -269,6 +282,7 @@ pnputil /restart-device "USB\VID_80EE&PID_CAFE\..."
 | `linid.py`, `lxcheck.sh`, `vobcheck.py`, `linreread.py`, `protdetect.py` | DVD fingerprint, unread sectors, reading them again, telling damage from copy protection |
 | `lxattach.sh`, `lxmap.sh`, `lxid.py`, `speed.py` | Attach drives that dropped out, find `srN` by drive ID, read that ID, drive speed |
 | `lxstat.sh` | State of every drive for programs |
+| `tray/` | Windows tray app and lock-out, with its own tests |
 | `tests/run.sh` | Tests with simulated drives, about 3 minutes |
 
 `lxwatch.sh`, `cdjob.sh`, `bdfs.py` and the DVD checks are what we run every day. `install.sh`, `setup-windows.ps1`, `handoff.sh` and `cdcheck.py`

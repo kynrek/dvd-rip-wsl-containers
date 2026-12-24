@@ -3,7 +3,7 @@
 # Needs no admin rights: the drives are already bound. Only storage devices are taken. A device that shows a disk and no optical drive (a disk dock in an old
 # drive's port) is let go again and written to the file "not-optical": it is not attached while it is listed there and still shared.
 # A MakeMKV running in Windows holds every drive open and blocks attaching, so nothing is attached while MakeMKV is open in Windows.
-# Leave drives to Windows: touch ~/dvdrip/noattach (all) or noattach_BUSID (one port, for example noattach_5-1), or a line "drive windows USB\VID_...&PID_...\..." in the wish file (WISH below).
+# Leave drives to Windows: touch ~/dvdrip/noattach (all) or noattach_BUSID (one port, for example noattach_5-1), or the tray app (tray/, its wish file is read here).
 X=$(cd "$(dirname "$0")" && pwd); B=${MKVB:-$HOME/dvdrip}; U=${USBIPD:-/mnt/c/Program Files/usbipd-win/usbipd.exe}; [ -e $B/noattach ] && exit 0
 O=/mnt/c/ProgramData/OpticalToLinux; W=${WISH:-$O/wish.txt}; NO=${NOTOPT:-$([ -d $O ] && echo $O/not-optical || echo $B/st/not-optical)}; V=${VHCI:-/sys/devices/platform/vhci_hcd.0/status}; D=${USBDEV:-/sys/bus/usb/devices}
 n=$($X/lxmap.sh | wc -l); [ $n -ge $(wc -l < $X/drives.tab) ] && [ ! -s "$NO" ] && exit 0   # all there

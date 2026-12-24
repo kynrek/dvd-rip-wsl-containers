@@ -2,3 +2,4 @@ config.env
 settings.conf
 __pycache__/
 *.iso
+*.exe
